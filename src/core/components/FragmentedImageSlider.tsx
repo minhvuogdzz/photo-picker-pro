@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { API_BASE_URL } from '@/core/services/apiClient';
+import { getApiBaseUrl } from '@/core/services/apiClient';
 
 // Module-level cache to provide instantaneous rendering and throttle requests across mounts
 let cachedShowcaseImages: string[] = [];
@@ -45,7 +45,7 @@ export function FragmentedImageSlider() {
 
     isFetchingRef.current = true;
     try {
-      const res = await fetch(`${API_BASE_URL}/showcase`);
+      const res = await fetch(`${getApiBaseUrl()}/showcase`);
       if (!res.ok) return;
 
       const json = await res.json();

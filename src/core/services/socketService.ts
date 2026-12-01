@@ -2,7 +2,7 @@ import { io, Socket } from 'socket.io-client';
 import { AuthSession } from '@/core/types/auth';
 import { logout } from './authApi';
 import { useAuthStore } from '@/core/stores/useAuthStore';
-import { API_BASE_URL } from './apiClient';
+import { PRIMARY_API_URL } from './apiClient';
 
 class SocketService {
   private socket: Socket | null = null;
@@ -49,8 +49,10 @@ class SocketService {
     if (this.socket?.connected || this.isConnecting || this.isUnavailable) return;
     this.isConnecting = true;
 
-    // Connect to the same host as API_BASE_URL but we need the base url, API_BASE_URL might have /api
-    const url = new URL(API_BASE_URL);
+    // Realtime sync stays on the primary server only (the backup server is for signing in
+    // and working during an outage). Socket.io keeps retrying, so it reconnects once
+    // primary is back.
+    const url = new URL(PRIMARY_API_URL);
     const baseUrl = `${url.protocol}//${url.host}`;
     
     this.socket = io(baseUrl, {

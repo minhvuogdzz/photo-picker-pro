@@ -6,18 +6,36 @@
  */
 
 import { useAuthStore } from "@/core/stores/useAuthStore";
+import { useAvailabilityStore } from "@/core/stores/useAvailabilityStore";
 import { mergeSession, persistSession } from "./sessionPersistence";
 import { trText } from "../lib/i18n.ts";
+import {
+  FALLBACK_REQUEST_TIMEOUT_MS,
+  FALLBACK_UNSUPPORTED_CODE,
+  isBlockedOnFallback,
+  isFallbackUnsupportedError,
+  resolveApiBaseUrl,
+} from "./serverRouting.ts";
 
 /** Set to true to use local mock API (no backend required) */
 const USE_MOCK = false;
 
-/** Backend API base URL — defaults to local backend in DEV or when configured */
-const API_BASE_URL =
+/** Primary backend (NestJS) — defaults to local backend in DEV or when configured */
+export const PRIMARY_API_URL: string =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.VITE_USE_LOCAL_BACKEND === "true"
     ? "http://localhost:3000"
     : "https://apidhstudio.devhouse.vn");
+
+/**
+ * Base URL for the server currently in use: the primary, or the Render backup the user
+ * switched to. The backup shares the primary's MongoDB Atlas database and JWT secret,
+ * so tokens work on both.
+ */
+export function getApiBaseUrl(): string {
+  const { activeServer, fallbackUrl } = useAvailabilityStore.getState();
+  return resolveApiBaseUrl(activeServer, PRIMARY_API_URL, fallbackUrl);
+}
 
 interface ApiResponse<T> {
   readonly data: T;
@@ -69,7 +87,7 @@ async function refreshAccessToken(): Promise<string | null> {
   isRefreshing = true;
   refreshPromise = (async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+      const res = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken: currentSession.refreshToken }),
@@ -126,10 +144,18 @@ export async function apiRequest<T>(
   }
 
   const { method = "GET", body, accessToken } = options;
-  const url = `${API_BASE_URL}${endpoint}`;
+  const baseUrl = getApiBaseUrl();
+  const url = `${baseUrl}${endpoint}`;
+  const onBackup = baseUrl !== PRIMARY_API_URL;
 
+  if (onBackup && isBlockedOnFallback(endpoint)) {
+    throw new ApiErrorResponse(fallbackUnavailableMessage(), 503, FALLBACK_UNSUPPORTED_CODE);
+  }
+
+  const timeoutMs = onBackup ? FALLBACK_REQUEST_TIMEOUT_MS : 15000;
+  const timeoutSeconds = Math.round(timeoutMs / 1000);
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   let response: Response;
   try {
@@ -141,7 +167,7 @@ export async function apiRequest<T>(
     });
   } catch (netErr: any) {
     if (netErr.name === "AbortError") {
-      throw new Error(trText("Kết nối tới máy chủ quá thời gian (15s). Vui lòng thử lại!", "Server request timed out (15s). Please try again!"));
+      throw new Error(trText(`Kết nối tới máy chủ quá thời gian (${timeoutSeconds}s). Vui lòng thử lại!`, `Server request timed out (${timeoutSeconds}s). Please try again!`));
     }
     // Network failure (server unreachable, DNS error, Vercel pause)
     availabilityReporter?.(0);
@@ -155,6 +181,12 @@ export async function apiRequest<T>(
     const message = rawError?.message || `HTTP ${response.status}: ${response.statusText}`;
     const statusCode = rawError?.statusCode || response.status;
     const errorCode = rawError?.errorCode || rawError?.error;
+
+    // A feature intentionally disabled on the backup server is a known limitation,
+    // not an outage — don't trip the availability circuit breaker.
+    if (isFallbackUnsupportedError(rawError)) {
+      throw new ApiErrorResponse(fallbackUnavailableMessage(), response.status, errorCode);
+    }
 
     // Report server errors (500, 502, 503, 504, 429) to availability circuit breaker
     if (response.status >= 500 || response.status === 429) {
@@ -199,9 +231,16 @@ export async function apiRequest<T>(
   return result as unknown as T;
 }
 
+function fallbackUnavailableMessage(): string {
+  return trText(
+    "Tính năng này tạm thời không khả dụng khi đang dùng máy chủ dự phòng. Vui lòng thử lại khi máy chủ chính hoạt động trở lại.",
+    "This feature is temporarily unavailable while using the backup server. Please try again once the main server is back."
+  );
+}
+
 /** Checks if the device is currently online */
 export function isOnline(): boolean {
   return typeof navigator !== "undefined" ? navigator.onLine : true;
 }
 
-export { USE_MOCK, API_BASE_URL };
+export { USE_MOCK };

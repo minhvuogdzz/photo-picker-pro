@@ -1,5 +1,65 @@
 import { create } from "zustand";
 import { trText } from "../lib/i18n.ts";
+import {
+  ACTIVE_SERVER_STORAGE_KEY,
+  DEFAULT_FALLBACK_API_URL,
+  FALLBACK_URL_STORAGE_KEY,
+  parseStoredServer,
+  type ApiServer,
+} from "../services/serverRouting.ts";
+
+/**
+ * Backup server URL baked into the build. VITE_FALLBACK_API_URL overrides it (for local
+ * testing); an empty value disables the backup. The remote status JSON can also switch
+ * it off (`"fallbackApiUrl": ""`) without a new release.
+ */
+const BUILD_FALLBACK_API_URL: string = (
+  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FALLBACK_API_URL ??
+  DEFAULT_FALLBACK_API_URL
+).trim();
+
+function loadFallbackUrl(): string | null {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem(FALLBACK_URL_STORAGE_KEY);
+      if (saved !== null) return saved || null;
+    }
+  } catch {
+    // Storage unavailable — use the build default
+  }
+  return BUILD_FALLBACK_API_URL || null;
+}
+
+function persistFallbackUrl(url: string | null) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(FALLBACK_URL_STORAGE_KEY, url ?? "");
+    }
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+function loadActiveServer(): ApiServer {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return parseStoredServer(localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY));
+    }
+  } catch {
+    // Storage unavailable — default to primary
+  }
+  return "primary";
+}
+
+function persistActiveServer(server: ApiServer) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(ACTIVE_SERVER_STORAGE_KEY, server);
+    }
+  } catch {
+    // Ignore storage failures; the in-memory value still applies
+  }
+}
 
 export type AvailabilityState =
   | "CHECKING"
@@ -45,6 +105,10 @@ interface AvailabilityStoreState {
   readonly nextRetryCountdown: number; // in seconds
   readonly isManualChecking: boolean;
   readonly offlineBypass: boolean; // user chose "Tiếp tục ngoại tuyến"
+  /** Which API server requests go to ("fallback" = Render backup server) */
+  readonly activeServer: ApiServer;
+  /** Backup server origin, or null when no backup is configured */
+  readonly fallbackUrl: string | null;
 
   setState: (state: AvailabilityState) => void;
   setMaintenanceInfo: (info: MaintenanceInfo | null) => void;
@@ -53,6 +117,8 @@ interface AvailabilityStoreState {
   setNextRetryCountdown: (seconds: number) => void;
   setIsManualChecking: (isChecking: boolean) => void;
   setOfflineBypass: (bypass: boolean) => void;
+  setActiveServer: (server: ApiServer) => void;
+  setFallbackUrl: (url: string | null) => void;
   reset: () => void;
 }
 
@@ -66,6 +132,9 @@ export const useAvailabilityStore = create<AvailabilityStoreState>((set) => ({
   nextRetryCountdown: 0,
   isManualChecking: false,
   offlineBypass: false,
+  fallbackUrl: loadFallbackUrl(),
+  // A persisted "fallback" choice is meaningless without a backup URL
+  activeServer: loadFallbackUrl() ? loadActiveServer() : "primary",
 
   setState: (state) => set({ state }),
 
@@ -113,6 +182,16 @@ export const useAvailabilityStore = create<AvailabilityStoreState>((set) => ({
   setIsManualChecking: (isChecking) => set({ isManualChecking: isChecking }),
 
   setOfflineBypass: (bypass) => set({ offlineBypass: bypass }),
+
+  setActiveServer: (server) => {
+    persistActiveServer(server);
+    set({ activeServer: server });
+  },
+
+  setFallbackUrl: (url) => {
+    persistFallbackUrl(url);
+    set({ fallbackUrl: url });
+  },
 
   reset: () =>
     set({

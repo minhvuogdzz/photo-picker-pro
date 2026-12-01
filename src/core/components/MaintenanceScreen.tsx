@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { useAvailabilityStore } from "@/core/stores/useAvailabilityStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
 import { availabilityService } from "@/core/services/availabilityService";
-import { canSessionWorkOffline } from "@/core/services/authApi";
+import { canSessionWorkOffline, validateSubscription } from "@/core/services/authApi";
+import { canOfferFallbackSwitch } from "@/core/services/serverRouting";
 import { useTranslation } from "@/core/lib/i18n";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -14,6 +15,8 @@ import {
   Clock,
   ArrowRight,
   Info,
+  Cloud,
+  AlertTriangle,
 } from "lucide-react";
 
 interface MaintenanceScreenProps {
@@ -26,11 +29,20 @@ export function MaintenanceScreen({ onContinueOffline }: MaintenanceScreenProps)
   const nextRetryCountdown = useAvailabilityStore((s) => s.nextRetryCountdown);
   const isManualChecking = useAvailabilityStore((s) => s.isManualChecking);
   const setOfflineBypass = useAvailabilityStore((s) => s.setOfflineBypass);
+  const activeServer = useAvailabilityStore((s) => s.activeServer);
+  const fallbackUrl = useAvailabilityStore((s) => s.fallbackUrl);
   const session = useAuthStore((s) => s.session);
   const { tr } = useTranslation();
 
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [canWorkOffline, setCanWorkOffline] = useState<boolean>(false);
+  const [showFallbackConfirm, setShowFallbackConfirm] = useState(false);
+  const [isSwitching, setIsSwitching] = useState(false);
+  const canSwitchToFallback = canOfferFallbackSwitch({
+    state,
+    activeServer,
+    fallbackUrl,
+  });
   const feedbackTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // Rigorously verify offline licensing: active status, future expiry, and 7-day grace period
@@ -70,6 +82,38 @@ export function MaintenanceScreen({ onContinueOffline }: MaintenanceScreenProps)
     setOfflineBypass(true);
     if (onContinueOffline) {
       onContinueOffline();
+    }
+  };
+
+  const handleSwitchToFallback = async () => {
+    setFeedbackMessage(null);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    setIsSwitching(true);
+    try {
+      const switched = await availabilityService.switchToFallback();
+      if (!switched) {
+        setFeedbackMessage(
+          tr(
+            "Máy chủ dự phòng hiện cũng không phản hồi. Vui lòng thử lại sau ít phút hoặc liên hệ hỗ trợ.",
+            "The backup server is not responding either. Please try again in a few minutes or contact support."
+          )
+        );
+        feedbackTimerRef.current = setTimeout(() => setFeedbackMessage(null), 6000);
+        return;
+      }
+      // Signed-in users: refresh the session against the backup so the app leaves offline mode.
+      const currentSession = useAuthStore.getState().session;
+      if (currentSession) {
+        try {
+          const updated = await validateSubscription(currentSession);
+          useAuthStore.getState().setSession(updated);
+          useAuthStore.getState().setOffline(false);
+        } catch {
+          // The in-app session heartbeat retries and handles expired sessions.
+        }
+      }
+    } finally {
+      setIsSwitching(false);
     }
   };
 
@@ -184,6 +228,58 @@ export function MaintenanceScreen({ onContinueOffline }: MaintenanceScreenProps)
             />
             <span>{isManualChecking ? tr("Đang kết nối...", "Connecting...") : tr("Thử lại ngay", "Retry Now")}</span>
           </button>
+
+          {canSwitchToFallback && !showFallbackConfirm && (
+            <button
+              onClick={() => setShowFallbackConfirm(true)}
+              className="w-full h-11 px-4 rounded-xl font-semibold text-sm bg-emerald-600/90 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>{tr("Chuyển sang máy chủ dự phòng", "Switch to Backup Server")}</span>
+            </button>
+          )}
+
+          {canSwitchToFallback && showFallbackConfirm && (
+            <div className="text-left rounded-xl border border-amber-500/30 bg-amber-500/[0.07] p-4 space-y-3 animate-fade-in">
+              <div className="flex items-center gap-2 text-amber-300 text-sm font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{tr("Máy chủ dự phòng có giới hạn", "The backup server has limits")}</span>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {tr(
+                  "Máy chủ dự phòng chỉ dùng tạm để bạn đăng nhập và tiếp tục làm việc trong lúc máy chủ chính được khắc phục. Tài khoản và bản quyền vẫn giữ nguyên.",
+                  "The backup server is a temporary way to sign in and keep working while the main server is being fixed. Your account and license stay the same."
+                )}
+              </p>
+              <ul className="text-xs text-slate-400 space-y-1.5 list-disc pl-4">
+                <li>{tr("Chỉ tài khoản đã đăng ký mới đăng nhập được; tạm thời không nhận đăng ký tài khoản mới.", "Only existing accounts can sign in; new sign-ups are paused for now.")}</li>
+                <li>{tr("Tạm thời chưa thể thanh toán hay gia hạn gói.", "Payments and plan renewals are paused for now.")}</li>
+                <li>{tr("Không có đồng bộ thời gian thực (thông báo tức thời, đăng xuất từ xa).", "No real-time sync (instant notifications, remote sign-out).")}</li>
+                <li>{tr("Ứng dụng tự quay về máy chủ chính ngay khi máy chủ chính hoạt động lại.", "The app returns to the main server automatically as soon as it is back.")}</li>
+              </ul>
+              <div className="flex gap-2 pt-1">
+                <button
+                  onClick={() => setShowFallbackConfirm(false)}
+                  disabled={isSwitching}
+                  className="flex-1 h-10 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/15 text-slate-200 border border-white/10 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {tr("Huỷ", "Cancel")}
+                </button>
+                <button
+                  onClick={handleSwitchToFallback}
+                  disabled={isSwitching}
+                  className="flex-[2] h-10 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isSwitching ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                  <span>
+                    {isSwitching
+                      ? tr("Đang khởi động máy chủ dự phòng (có thể mất tới 1 phút)...", "Starting the backup server (may take up to a minute)...")
+                      : tr("Tôi hiểu, chuyển máy chủ", "I understand, switch server")}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {canWorkOffline && (
             <button

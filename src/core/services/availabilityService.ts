@@ -5,7 +5,8 @@
  * circuit breaker, exponential backoff with jitter, and offline detection.
  */
 
-import { API_BASE_URL, setAvailabilityReporter } from "./apiClient";
+import { PRIMARY_API_URL, setAvailabilityReporter } from "./apiClient";
+import { decideActiveServer, FALLBACK_REQUEST_TIMEOUT_MS, nextFallbackUrl } from "./serverRouting.ts";
 import {
   useAvailabilityStore,
   AvailabilityState,
@@ -174,6 +175,44 @@ class AvailabilityService {
   }
 
   /**
+   * Switches API traffic to the Render backup server after verifying it answers
+   * (waits up to ~75s because a sleeping Render instance needs time to wake).
+   * Only meaningful while the primary server is confirmed unreachable.
+   */
+  public async switchToFallback(): Promise<boolean> {
+    const fallbackUrl = useAvailabilityStore.getState().fallbackUrl;
+    if (!fallbackUrl) return false;
+    const healthy = await this.fetchBackendHealth(fallbackUrl, FALLBACK_REQUEST_TIMEOUT_MS);
+    if (!healthy) return false;
+    useAvailabilityStore.getState().setActiveServer("fallback");
+    // Keep probing the primary so we can return to it automatically
+    if (!this.timer && !this.currentCheckPromise) {
+      this.scheduleNextPeriodicCheck();
+    }
+    return true;
+  }
+
+  /** Picks up / clears the backup server URL published in the status JSON. */
+  private applyRemoteFallbackUrl(statusJson: unknown) {
+    const store = useAvailabilityStore.getState();
+    const next = nextFallbackUrl(store.fallbackUrl, statusJson);
+    if (next === store.fallbackUrl) return;
+    store.setFallbackUrl(next);
+    if (!next && store.activeServer === "fallback") {
+      // Backup withdrawn by the admin — go back to the main server.
+      store.setActiveServer("primary");
+    }
+  }
+
+  private applyServerDecision(primaryHealthy: boolean, fallbackHealthy?: boolean) {
+    const store = useAvailabilityStore.getState();
+    const next = decideActiveServer({ active: store.activeServer, primaryHealthy, fallbackHealthy });
+    if (next !== store.activeServer) {
+      store.setActiveServer(next);
+    }
+  }
+
+  /**
    * Reports an API failure encountered by apiClient (circuit breaker integration)
    */
   public reportApiFailure(statusCode?: number) {
@@ -247,8 +286,9 @@ class AvailabilityService {
             this.recoveryTimer = null;
             const secondCheck = await this.fetchBackendHealth();
             if (secondCheck) {
-              // 2nd check succeeded -> Full ONLINE recovery
+              // 2nd check succeeded -> Full ONLINE recovery (and leave the backup server)
               store.recordSuccess();
+              this.applyServerDecision(true);
             } else {
               // 2nd check failed -> Revert to BACKEND_UNAVAILABLE
               store.recordFailure(false);
@@ -260,6 +300,7 @@ class AvailabilityService {
 
         // Normal healthy response
         store.recordSuccess();
+        this.applyServerDecision(true);
         this.clearAllTimers();
         return;
       }
@@ -273,7 +314,17 @@ class AvailabilityService {
         return;
       }
 
-      // Internet works, but backend failed
+      // Internet works, but backend failed. While the user is on the backup server,
+      // make sure the backup itself still answers; otherwise bring the maintenance
+      // screen back so they can retry or contact support.
+      const current = useAvailabilityStore.getState(); // fresh: may have changed during the awaits above
+      if (current.activeServer === "fallback") {
+        const fallbackUrl = current.fallbackUrl;
+        const fallbackHealthy = fallbackUrl
+          ? await this.fetchBackendHealth(fallbackUrl, FALLBACK_REQUEST_TIMEOUT_MS)
+          : false;
+        this.applyServerDecision(false, fallbackHealthy);
+      }
       store.recordFailure(false, statusResult || undefined);
       this.scheduleNextPeriodicCheck();
     } catch {
@@ -289,15 +340,19 @@ class AvailabilityService {
   /**
    * Fetches backend /health with dedicated 4s timeout
    */
-  private async fetchBackendHealth(): Promise<boolean> {
+  private async fetchBackendHealth(
+    baseUrl: string = PRIMARY_API_URL,
+    timeoutMs: number = HEALTH_CHECK_TIMEOUT_MS
+  ): Promise<boolean> {
+    if (!baseUrl) return false;
     try {
       const res = await fetchWithTimeout(
-        `${API_BASE_URL}/health`,
+        `${baseUrl}/health`,
         {
           method: "GET",
           cache: "no-store",
         },
-        HEALTH_CHECK_TIMEOUT_MS
+        timeoutMs
       );
 
       if (!res.ok) {
@@ -329,6 +384,8 @@ class AvailabilityService {
 
       if (!res.ok) return null;
       const data = await res.json().catch(() => null);
+
+      this.applyRemoteFallbackUrl(data);
 
       // Validate JSON schema
       if (

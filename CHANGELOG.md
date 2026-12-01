@@ -2,6 +2,18 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.2.2] - 2026-12-01
+
+**Máy chủ dự phòng: đăng nhập và làm việc tiếp khi máy chủ chính gặp sự cố**
+
+- **Nút "Chuyển sang máy chủ dự phòng":** Khi máy chủ chính `apidhstudio.devhouse.vn` không truy cập được (mất tên miền, server sập), màn hình bảo trì có thêm nút chuyển sang máy chủ dự phòng (`photo-picker-backend.onrender.com`). Trước khi chuyển, app nêu rõ giới hạn: chỉ tài khoản đã đăng ký mới đăng nhập được (tạm dừng đăng ký mới), tạm khóa thanh toán/gia hạn, không có đồng bộ thời gian thực. Nút chỉ hiện khi máy chủ chính sập; không hiện khi bảo trì có chủ đích (`"maintenance": true`).
+- **Dùng chung tài khoản, tự quay về máy chủ chính:** Máy chủ dự phòng chạy cùng backend, dùng chung database MongoDB Atlas và khóa JWT, nên tài khoản, bản quyền và phiên đăng nhập được giữ nguyên khi chuyển qua lại. App vẫn kiểm tra máy chủ chính định kỳ và tự quay về ngay khi nó hoạt động lại (đã qua 2 lần kiểm tra); nếu máy chủ dự phòng cũng ngừng phản hồi, app hiện lại màn hình bảo trì. Thời gian chờ khi gọi máy chủ dự phòng được nới lên 75 giây vì máy chủ cần thời gian khởi động sau khi nghỉ.
+- **Bật/tắt dự phòng từ xa:** Đặt `"fallbackApiUrl": ""` trong `photo-picker-status.json` để tắt dự phòng mà không cần phát hành bản mới (app chỉ chấp nhận đúng địa chỉ máy chủ dự phòng đã duyệt).
+
+*(EN Highlights: New "Switch to Backup Server" option on the maintenance screen when the main server is unreachable (never during planned maintenance). The backup (`photo-picker-backend.onrender.com`) runs the same backend with the same MongoDB Atlas database and JWT secret, so accounts, licenses and sessions carry over both ways; the app switches back automatically once the main server passes two-stage verification, and allows up to 75s for the backup to wake from sleep. New sign-ups, payments and real-time sync are paused on the backup with clear bilingual notices. The backup can be switched off remotely via `"fallbackApiUrl": ""` in the status JSON.)*
+
+---
+
 ## [v4.2.1] - 2026-11-27
 
 **Giao diện sáng trắng trong chuẩn macOS, font chữ sắc nét & hệ nút Liquid Glass xanh dương**

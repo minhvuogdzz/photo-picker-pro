@@ -5,6 +5,7 @@ import { useSettingsStore } from "@/core/stores/useSettingsStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { UpdateDialog } from "@/core/updater_ui";
+import { BackupServerBanner } from "@/core/components/BackupServerBanner";
 import { InAppNotificationBanner } from "@/core/components/InAppNotificationBanner";
 import { useUpdaterStore } from "@/core/stores/useUpdaterStore";
 import { invoke } from "@tauri-apps/api/core";
@@ -335,6 +336,7 @@ function App() {
       </AuthGuard>
       <UpdateDialog />
       <InAppNotificationBanner />
+      <BackupServerBanner />
     </>
   );
 }

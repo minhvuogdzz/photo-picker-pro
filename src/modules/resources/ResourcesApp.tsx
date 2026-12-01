@@ -4,7 +4,7 @@ import { useAuthStore } from "@/core/stores/useAuthStore";
 import { checkAppAccess } from "@/core/services/appEntitlementPolicy";
 import { AppLockGateScreen } from "@/core/components/AppLockGateScreen";
 import { socketService } from "@/core/services/socketService";
-import { apiRequest, API_BASE_URL } from "@/core/services/apiClient";
+import { apiRequest, getApiBaseUrl } from "@/core/services/apiClient";
 import { save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -279,7 +279,7 @@ export default function ResourcesApp() {
       }, 150);
 
       // Fetch file from backend — endpoint yêu cầu Bearer token + còn quyền 'resources'
-      const downloadEndpoint = `${API_BASE_URL}/resources/${item.id}/download`;
+      const downloadEndpoint = `${getApiBaseUrl()}/resources/${item.id}/download`;
       const response = await fetch(downloadEndpoint, {
         headers: session?.accessToken
           ? { Authorization: `Bearer ${session.accessToken}` }

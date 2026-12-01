@@ -14,6 +14,7 @@ import { SessionExpiredDialog } from "./SessionExpiredDialog";
 import { MaintenanceScreen } from "@/core/components/MaintenanceScreen";
 import { availabilityService } from "@/core/services/availabilityService";
 import { useAvailabilityStore } from "@/core/stores/useAvailabilityStore";
+import { shouldShowMaintenanceScreen } from "@/core/services/serverRouting";
 import { Loader2, AlertTriangle, Info } from "lucide-react";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { exit } from '@tauri-apps/plugin-process';
@@ -44,6 +45,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const isLoading = useAuthStore((s) => s.isLoading);
   const availabilityState = useAvailabilityStore((s) => s.state);
   const offlineBypass = useAvailabilityStore((s) => s.offlineBypass);
+  const activeServer = useAvailabilityStore((s) => s.activeServer);
   const sessionExpiredByOtherDevice = useAuthStore((s) => s.sessionExpiredByOtherDevice);
   const sessionTimeoutExpired = useAuthStore((s) => s.sessionTimeoutExpired);
   const subscriptionExpired = useAuthStore((s) => s.subscriptionExpired);
@@ -232,11 +234,13 @@ export function AuthGuard({ children }: AuthGuardProps) {
     );
   }
 
-  // Backend under maintenance or confirmed unavailable (unless user chose offline bypass)
-  const isMaintenanceActive =
-    (availabilityState === "MAINTENANCE_CONFIRMED" ||
-      availabilityState === "BACKEND_UNAVAILABLE") &&
-    !offlineBypass;
+  // Backend under maintenance or confirmed unavailable (unless user chose offline
+  // bypass or switched to the Render backup server)
+  const isMaintenanceActive = shouldShowMaintenanceScreen({
+    state: availabilityState,
+    offlineBypass,
+    activeServer,
+  });
 
   if (isMaintenanceActive) {
     return <MaintenanceScreen />;

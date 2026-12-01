@@ -18,11 +18,45 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.2.2",
+    date: "2026-12-01",
+    title: "Máy chủ dự phòng: đăng nhập & làm việc tiếp khi máy chủ chính gặp sự cố",
+    titleEn: "Backup server: sign in & keep working when the main server is down",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Chuyển sang máy chủ dự phòng",
+        titleEn: "Switch to the Backup Server",
+        type: "feature",
+        items: [
+          "Khi máy chủ chính không truy cập được, màn hình bảo trì có thêm nút \"Chuyển sang máy chủ dự phòng\" để bạn đăng nhập lại và tiếp tục dùng ứng dụng.",
+          "Tài khoản, bản quyền và phiên đăng nhập được giữ nguyên. Ứng dụng tự quay về máy chủ chính ngay khi máy chủ chính hoạt động trở lại.",
+        ],
+        itemsEn: [
+          "When the main server is unreachable, the maintenance screen now offers \"Switch to Backup Server\" so you can sign in again and keep working.",
+          "Your account, license and session stay the same, and the app returns to the main server automatically as soon as it is back.",
+        ],
+      },
+      {
+        title: "Giới hạn khi dùng máy chủ dự phòng",
+        titleEn: "Backup Server Limitations",
+        type: "improvement",
+        items: [
+          "Chỉ tài khoản đã đăng ký mới đăng nhập được; tạm dừng đăng ký tài khoản mới trong thời gian dùng máy chủ dự phòng.",
+          "Thanh toán, gia hạn gói và đồng bộ thời gian thực tạm khóa; ứng dụng hiển thị thông báo rõ ràng khi bạn dùng tới các tính năng này. Quên mật khẩu vẫn dùng được.",
+        ],
+        itemsEn: [
+          "Only existing accounts can sign in; new sign-ups are paused while on the backup server.",
+          "Payments, plan renewals and real-time sync are paused with clear notices; password recovery still works.",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.2.1",
     date: "2026-11-27",
     title: "Theme sáng chuẩn macOS, font sắc nét & hệ nút Liquid Glass xanh dương",
     titleEn: "Crisp macOS Light theme, sharper typography & blue Liquid Glass buttons",
-    isCurrent: true,
     sections: [
       {
         title: "Chế độ sáng trắng trong & Font chữ chuẩn macOS",
