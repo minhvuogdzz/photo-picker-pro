@@ -18,11 +18,32 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.2.3",
+    date: "2026-12-01",
+    title: "Nhãn \"Máy chủ dự phòng\" gọn gàng trong thanh bên",
+    titleEn: "Tidier \"Backup server\" indicator in the sidebar",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Nhãn trạng thái không còn che tài khoản",
+        titleEn: "Indicator no longer covers your account",
+        type: "fix",
+        items: [
+          "Khi dùng máy chủ dự phòng, nhãn trạng thái nằm gọn trong chân thanh bên thay vì đè lên dòng tên tài khoản; bấm vào để xem các giới hạn tạm thời.",
+          "Thanh bên thu gọn hiển thị nhãn dạng biểu tượng kèm chú thích; màu cảnh báo rõ ràng ở cả chế độ Sáng và Tối.",
+        ],
+        itemsEn: [
+          "While on the backup server, the indicator sits in the sidebar footer instead of covering your account row; click it to see the temporary limits.",
+          "A collapsed sidebar shows it as an icon with a tooltip, using a warning color that reads well in both Light and Dark modes.",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.2.2",
     date: "2026-12-01",
     title: "Máy chủ dự phòng: đăng nhập & làm việc tiếp khi máy chủ chính gặp sự cố",
     titleEn: "Backup server: sign in & keep working when the main server is down",
-    isCurrent: true,
     sections: [
       {
         title: "Chuyển sang máy chủ dự phòng",

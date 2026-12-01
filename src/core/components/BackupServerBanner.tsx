@@ -1,54 +1,134 @@
 import { useState } from "react";
-import { Cloud, X } from "lucide-react";
+import { ChevronDown, Cloud } from "lucide-react";
 import { useAvailabilityStore } from "@/core/stores/useAvailabilityStore";
+import { useAuthStore } from "@/core/stores/useAuthStore";
 import { useTranslation } from "@/core/lib/i18n";
 
-/**
- * Small persistent pill shown while API traffic goes to the Render backup server.
- * Disappears on its own when the app switches back to the main server.
- */
-export function BackupServerBanner() {
+/** True while API traffic goes to the backup server. */
+function useOnBackupServer(): boolean {
   const activeServer = useAvailabilityStore((s) => s.activeServer);
   const fallbackUrl = useAvailabilityStore((s) => s.fallbackUrl);
-  const [expanded, setExpanded] = useState(false);
-  const { tr } = useTranslation();
+  return activeServer === "fallback" && Boolean(fallbackUrl);
+}
 
-  if (activeServer !== "fallback" || !fallbackUrl) return null;
+function useBackupServerTexts() {
+  const { tr } = useTranslation();
+  return {
+    label: tr("Máy chủ dự phòng", "Backup server"),
+    title: tr("Đang dùng máy chủ dự phòng", "Using the backup server"),
+    description: tr(
+      "Máy chủ chính đang gặp sự cố. Đăng ký tài khoản mới, thanh toán và đồng bộ thời gian thực tạm thời chưa dùng được. Ứng dụng sẽ tự quay về máy chủ chính khi khôi phục.",
+      "The main server is having problems. New sign-ups, payments and real-time sync are temporarily unavailable. The app switches back automatically once it recovers."
+    ),
+  };
+}
+
+function PulseDot() {
+  return (
+    <span className="relative flex h-2 w-2 shrink-0">
+      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-warning opacity-75" />
+      <span className="relative inline-flex rounded-full h-2 w-2 bg-warning" />
+    </span>
+  );
+}
+
+/**
+ * Backup-server indicator inside the sidebar footer (signed-in app shell), so it never
+ * covers the account row. Collapsed sidebar → icon with tooltip.
+ */
+export function BackupServerSidebarIndicator({ collapsed }: { readonly collapsed: boolean }) {
+  const onBackup = useOnBackupServer();
+  const [expanded, setExpanded] = useState(false);
+  const { label, title, description } = useBackupServerTexts();
+
+  if (!onBackup) return null;
+
+  if (collapsed) {
+    return (
+      <div
+        role="status"
+        className="relative w-9 h-9 rounded-[10px] flex items-center justify-center text-warning bg-warning/10"
+        title={`${title}. ${description}`}
+        aria-label={title}
+      >
+        <Cloud size={16} strokeWidth={1.75} />
+        <span className="absolute top-1.5 right-1.5">
+          <PulseDot />
+        </span>
+      </div>
+    );
+  }
 
   return (
-    <div className="fixed bottom-4 left-4 z-[9000] max-w-sm text-xs animate-fade-in" role="status" aria-live="polite">
+    <div role="status" aria-live="polite" className="rounded-[10px] border border-warning/25 bg-warning/[0.06]">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="w-full h-8 px-2.5 flex items-center gap-2.5 text-[12.5px] font-medium text-warning cursor-pointer"
+        title={title}
+      >
+        <PulseDot />
+        <span className="truncate flex-1 text-left">{label}</span>
+        <ChevronDown
+          size={13}
+          strokeWidth={1.75}
+          className={`shrink-0 opacity-70 transition-transform ${expanded ? "rotate-180" : ""}`}
+        />
+      </button>
+      {expanded && (
+        <p className="px-2.5 pb-2.5 text-[11.5px] leading-relaxed text-muted-foreground">{description}</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Floating indicator for screens without the app shell (login screen while signed out).
+ * Signed-in users see BackupServerSidebarIndicator instead.
+ */
+export function BackupServerBanner() {
+  const onBackup = useOnBackupServer();
+  const signedIn = useAuthStore((s) => Boolean(s.session));
+  const [expanded, setExpanded] = useState(false);
+  const { label, title, description } = useBackupServerTexts();
+  const { tr } = useTranslation();
+
+  if (!onBackup || signedIn) return null;
+
+  return (
+    <div
+      className="fixed top-4 left-1/2 -translate-x-1/2 z-[9000] w-max max-w-sm text-xs animate-fade-in"
+      role="status"
+      aria-live="polite"
+    >
       {expanded ? (
-        <div className="rounded-xl border border-amber-500/30 bg-slate-900/95 text-slate-200 shadow-xl backdrop-blur p-3 space-y-2">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 font-semibold text-amber-300">
+        <div className="rounded-xl border border-warning/30 bg-background/95 text-foreground shadow-xl backdrop-blur p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-semibold text-warning">
               <Cloud className="w-4 h-4 shrink-0" />
-              <span>{tr("Đang dùng máy chủ dự phòng", "Using the backup server")}</span>
+              <span>{title}</span>
             </div>
             <button
+              type="button"
               onClick={() => setExpanded(false)}
-              className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="text-muted-foreground hover:text-foreground cursor-pointer"
               aria-label={tr("Thu gọn", "Collapse")}
             >
-              <X className="w-3.5 h-3.5" />
+              <ChevronDown className="w-3.5 h-3.5 rotate-180" />
             </button>
           </div>
-          <p className="text-slate-300 leading-relaxed">
-            {tr(
-              "Máy chủ chính đang gặp sự cố. Đăng ký tài khoản mới, thanh toán và đồng bộ thời gian thực tạm thời chưa dùng được. Ứng dụng sẽ tự quay về máy chủ chính khi khôi phục.",
-              "The main server is having problems. New sign-ups, payments and real-time sync are temporarily unavailable. The app switches back automatically once it recovers."
-            )}
-          </p>
+          <p className="text-muted-foreground leading-relaxed">{description}</p>
         </div>
       ) : (
         <button
+          type="button"
           onClick={() => setExpanded(true)}
-          className="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-slate-900/90 px-3 py-1.5 font-medium text-amber-300 shadow-lg backdrop-blur hover:bg-slate-800 cursor-pointer"
+          className="flex items-center gap-1.5 rounded-full border border-warning/30 bg-background/90 px-3 py-1.5 font-medium text-warning shadow-lg backdrop-blur hover:bg-background cursor-pointer"
+          title={title}
         >
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500" />
-          </span>
-          <span>{tr("Máy chủ dự phòng", "Backup server")}</span>
+          <PulseDot />
+          <span>{label}</span>
         </button>
       )}
     </div>

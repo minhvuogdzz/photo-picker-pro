@@ -5,6 +5,7 @@ import { useSettingsStore } from "@/core/stores/useSettingsStore";
 import { useTranslation } from "@/core/lib/i18n";
 import { logout } from "@/core/services/authApi";
 import { SubscriptionBadge } from "@/core/auth/SubscriptionBadge";
+import { BackupServerSidebarIndicator } from "@/core/components/BackupServerBanner";
 import { LicenseManager } from "@/core/license/LicenseManager";
 import { AccountSecurityModal } from "@/core/components/AccountSecurityModal";
 import { BrandLogo } from "@/core/components/BrandLogo";
@@ -318,6 +319,8 @@ export function EcosystemSidebar() {
 
           {!isCollapsed ? (
             <>
+              <BackupServerSidebarIndicator collapsed={false} />
+
               <div className="px-1 pb-1">
                 <SubscriptionBadge onClick={() => setShowLicenseManager(true)} />
               </div>
@@ -408,6 +411,7 @@ export function EcosystemSidebar() {
           ) : (
             /* Collapsed footer */
             <div className="flex flex-col items-center gap-1 py-1">
+              <BackupServerSidebarIndicator collapsed />
               <button
                 type="button"
                 onClick={() => setShowLicenseManager(true)}

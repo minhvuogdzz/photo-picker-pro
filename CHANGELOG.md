@@ -2,6 +2,17 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.2.3] - 2026-12-01
+
+**Nhãn "Máy chủ dự phòng" gọn gàng trong thanh bên**
+
+- **Không còn che dòng tài khoản:** Khi đang dùng máy chủ dự phòng, nhãn trạng thái chuyển vào chân thanh bên (phía trên gói bản quyền) thay vì nổi ở góc trái dưới đè lên tên tài khoản; bấm vào để xem các giới hạn tạm thời. Khi thu gọn thanh bên, nhãn hiển thị dạng biểu tượng kèm chú thích. Ở màn hình đăng nhập (chưa có thanh bên), nhãn nằm giữa phía trên.
+- **Màu cảnh báo theo giao diện:** Nhãn dùng màu cảnh báo chuẩn của ứng dụng nên rõ ràng ở cả chế độ Sáng và Tối.
+
+*(EN Highlights: The "Backup server" indicator now lives in the sidebar footer above the plan badge instead of floating over the account row; it shows as an icon with a tooltip when the sidebar is collapsed, and as a small top-center pill on the sign-in screen. It uses the app's theme-aware warning color in both Light and Dark modes.)*
+
+---
+
 ## [v4.2.2] - 2026-12-01
 
 **Máy chủ dự phòng: đăng nhập và làm việc tiếp khi máy chủ chính gặp sự cố**
