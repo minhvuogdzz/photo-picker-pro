@@ -3150,12 +3150,13 @@ dependencies = [
 
 [[package]]
 name = "photo-picker-pro"
-version = "4.2.3"
+version = "4.2.4"
 dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
  "dirs 5.0.1",
+ "getrandom 0.2.17",
  "glob",
  "image",
  "keyring",

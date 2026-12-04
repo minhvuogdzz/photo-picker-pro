@@ -1,6 +1,6 @@
 [package]
 name = "photo-picker-pro"
-version = "4.2.3"
+version = "4.2.4"
 description = "DH Studio Pro - Professional studio suite by Devhouse Software"
 authors = ["Devhouse Software"]
 edition = "2021"
@@ -34,6 +34,7 @@ dirs = "5"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 sha2 = "0.10"
 base64 = "0.22"
+getrandom = "0.2"
 sysinfo = "0.33"
 libc = "0.2"
 

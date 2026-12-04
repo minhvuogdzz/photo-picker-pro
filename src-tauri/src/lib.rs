@@ -137,6 +137,7 @@ pub fn run() {
             commands::converter::cancel_convert_batch,
             commands::sheet_auth::start_google_oauth_loopback,
             commands::sheet_auth::wait_for_google_oauth_code,
+            commands::sheet_auth::cancel_google_oauth,
             commands::sheet_auth::save_google_secure_token,
             commands::sheet_auth::get_google_secure_token,
             commands::sheet_auth::delete_google_secure_token,
@@ -163,6 +164,17 @@ pub fn run() {
     app.run(move |app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             bridge_state_for_exit.cleanup_socket();
+        }
+        // The browser opens dhstudiopro:// after Google sign-in to bring the user back
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            if urls
+                .iter()
+                .any(|url| url.scheme() == commands::sheet_auth::APP_URL_SCHEME)
+            {
+                commands::sheet_auth::mark_returned_via_link();
+                tray::show_main_window(app_handle);
+            }
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {

@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useContactSheetStore } from "../stores/useContactSheetStore.ts";
+import type { GoogleAuthStatus } from "../stores/useContactSheetStore.ts";
 import { useAuthStore } from "../../../core/stores/useAuthStore.ts";
 import { hasGoogleFeatureAccess } from "../../../core/services/appEntitlementPolicy.ts";
-import { trText } from "../../../core/lib/i18n.ts";
+import { trText, getCurrentLanguage, localizeBackendMessage } from "../../../core/lib/i18n.ts";
 
 /**
  * Standard MVD Tech & Design Studio Desktop Google OAuth Client ID & Secret.
@@ -66,6 +67,27 @@ class GoogleNetworkError extends Error {
   }
 }
 
+function describeOAuthError(err: unknown): unknown {
+  const text = String(err);
+  if (text.includes("OAUTH_TIMEOUT")) {
+    return new Error(
+      trText(
+        "OAUTH_TIMEOUT: Đã chờ quá 5 phút mà chưa xác thực xong. Vui lòng bấm 'Kết nối Google' để thử lại.",
+        "OAUTH_TIMEOUT: Sign-in was not completed within 5 minutes. Click 'Connect Google' to try again."
+      )
+    );
+  }
+  if (text.includes("OAUTH_DENIED")) {
+    return new Error(
+      trText(
+        "OAUTH_DENIED: Bạn chưa cấp quyền cho ứng dụng trên trang Google.",
+        "OAUTH_DENIED: Access was not granted on the Google page."
+      )
+    );
+  }
+  return typeof err === "string" ? localizeBackendMessage(err) : err;
+}
+
 function getUserStorageKey(baseKey: string): string {
   const session = useAuthStore.getState().session;
   const uid = session?.userId || session?.email;
@@ -118,6 +140,9 @@ function rememberActiveAccountNatively(accountEmail: string): void {
 }
 
 class GoogleCredentialManager {
+  /** Bumped to abandon a sign-in that is still waiting for the browser. */
+  private connectAttempt = 0;
+  private statusBeforeConnect: GoogleAuthStatus = "DISCONNECTED";
   private currentAccessToken: string | null = null;
   private inMemoryRefreshToken: string | null = null;
   private tokenExpiresAt: number = 0;
@@ -407,9 +432,28 @@ class GoogleCredentialManager {
   }
 
   /**
-   * Starts the Google OAuth 2.0 PKCE flow with native loopback redirect.
+   * Abandons a sign-in that is waiting for the browser and puts the previous status back.
    */
-  public async connectGoogle(clientId: string = DEFAULT_MVD_GOOGLE_CLIENT_ID): Promise<void> {
+  public async cancelGoogleConnect(): Promise<void> {
+    if (useContactSheetStore.getState().googleConnection.status !== "CONNECTING") return;
+    this.connectAttempt++;
+    useContactSheetStore.getState().setGoogleConnection({
+      status: this.statusBeforeConnect,
+      error: undefined,
+    });
+    try {
+      await invoke("cancel_google_oauth");
+    } catch (err) {
+      console.warn("Failed to stop the Google sign-in listener:", err);
+    }
+  }
+
+  /**
+   * Starts the Google OAuth 2.0 PKCE flow with native loopback redirect.
+   * Calling it again while a sign-in is waiting starts over (e.g. the browser tab was closed).
+   * Resolves `false` when the sign-in was cancelled or replaced.
+   */
+  public async connectGoogle(clientId: string = DEFAULT_MVD_GOOGLE_CLIENT_ID): Promise<boolean> {
     const session = useAuthStore.getState().session;
     if (session && !hasGoogleFeatureAccess(session)) {
       throw new Error(
@@ -420,11 +464,16 @@ class GoogleCredentialManager {
       );
     }
 
+    const attempt = ++this.connectAttempt;
+    const isAbandoned = () => attempt !== this.connectAttempt;
+    const currentStatus = useContactSheetStore.getState().googleConnection.status;
+    if (currentStatus !== "CONNECTING") this.statusBeforeConnect = currentStatus;
     useContactSheetStore.getState().setGoogleConnection({ status: "CONNECTING", error: undefined });
 
     try {
       // 1. Start Rust ephemeral loopback listener
       const loopback = await invoke<OAuthLoopbackInfo>("start_google_oauth_loopback");
+      if (isAbandoned()) return false;
 
       // 2. Build Google authorization URL
       const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -442,10 +491,13 @@ class GoogleCredentialManager {
       await openUrl(authUrl.toString());
 
       // 4. Await authorization code on loopback port
+      if (isAbandoned()) return false;
       const code = await invoke<string>("wait_for_google_oauth_code", {
         port: loopback.port,
         expectedState: loopback.state,
+        language: getCurrentLanguage(),
       });
+      if (isAbandoned()) return false;
 
       // 5. Exchange code for tokens
       const tokenParams = new URLSearchParams({
@@ -469,14 +521,16 @@ class GoogleCredentialManager {
       }
 
       const tokenData: TokenResponse = await tokenRes.json();
-      this.currentAccessToken = tokenData.access_token;
-      this.tokenExpiresAt = Date.now() + tokenData.expires_in * 1000;
 
       // 6. Fetch user info
       const userRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
         headers: { Authorization: `Bearer ${tokenData.access_token}` },
       });
       const userInfo: GoogleUserInfo = await userRes.json();
+      // Nothing is stored for a sign-in the user cancelled or an app account that signed out
+      if (isAbandoned()) return false;
+      this.currentAccessToken = tokenData.access_token;
+      this.tokenExpiresAt = Date.now() + tokenData.expires_in * 1000;
       const accountEmail = userInfo.email || "google-user@studio.com";
       this.activeAccountEmail = accountEmail;
 
@@ -512,13 +566,23 @@ class GoogleCredentialManager {
         hasSheetsAccess: tokenData.scope.includes("spreadsheets"),
         hasDriveAccess: tokenData.scope.includes("drive"),
       });
+      return true;
     } catch (err) {
+      if (isAbandoned()) return false;
+      if (String(err).includes("OAUTH_CANCELLED")) {
+        useContactSheetStore.getState().setGoogleConnection({
+          status: this.statusBeforeConnect,
+          error: undefined,
+        });
+        return false;
+      }
       console.error("Google connect failed:", err);
+      const failure = describeOAuthError(err);
       useContactSheetStore.getState().setGoogleConnection({
         status: "DISCONNECTED",
-        error: String(err),
+        error: String(failure),
       });
-      throw err;
+      throw failure;
     }
   }
 
@@ -526,6 +590,7 @@ class GoogleCredentialManager {
    * Disconnects Google account and clears credentials from all storage layers.
    */
   public async disconnectGoogle(): Promise<void> {
+    await this.cancelGoogleConnect();
     const email = this.getAccountEmail();
     if (email && typeof window !== "undefined") {
       try {
@@ -579,6 +644,8 @@ useAuthStore.subscribe((state) => {
   const currentKey = trackedAuthKey(state);
   if (currentKey !== lastTrackedKey) {
     lastTrackedKey = currentKey;
+    // A sign-in started under the previous app account must not be saved into this one
+    void googleCredentialManager.cancelGoogleConnect();
     if (!currentKey) {
       googleCredentialManager.clearActiveSession();
     } else {

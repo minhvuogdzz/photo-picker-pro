@@ -65,7 +65,6 @@ export function WorkspaceWizard() {
         : "")
   );
   const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
   const [availableTabs, setAvailableTabs] = useState<SheetTabInfo[]>([]);
   const [selectedTab, setSelectedTab] = useState<SheetTabInfo | null>(null);
   const [tabConfigs, setTabConfigs] = useState<Record<string, TabConfiguration>>(
@@ -144,18 +143,19 @@ export function WorkspaceWizard() {
     }
   };
 
+  const isConnectingGoogle = googleConnection.status === "CONNECTING";
+
   const handleConnectGoogle = async () => {
-    setIsConnectingGoogle(true);
     try {
-      await googleCredentialManager.connectGoogle();
-      if (activeProfile) {
-        saveProfile({ ...activeProfile, isMockSandbox: false });
+      const connected = await googleCredentialManager.connectGoogle();
+      // The app stays usable while the browser is open, so read the profile as it is now
+      const profileNow = useContactSheetStore.getState().activeProfile;
+      if (connected && profileNow) {
+        saveProfile({ ...profileNow, isMockSandbox: false });
       }
     } catch (err) {
       console.error("Connect Google error:", err);
       alert(`${tr("Lỗi kết nối Google:", "Google connection error:")} ${err}`);
-    } finally {
-      setIsConnectingGoogle(false);
     }
   };
 
@@ -514,15 +514,25 @@ export function WorkspaceWizard() {
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleConnectGoogle}
-                  disabled={isConnectingGoogle}
-                  className="btn-base btn-primary h-8 px-4 rounded-xl text-[12px]"
-                >
-                  <Cloud size={14} strokeWidth={1.75} />
-                  <span>{isConnectingGoogle ? tr("Đang mở trình duyệt...", "Opening browser...") : tr("Kết nối Google", "Connect Google")}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {isConnectingGoogle && (
+                    <button
+                      type="button"
+                      onClick={() => void googleCredentialManager.cancelGoogleConnect()}
+                      className="h-8 px-3 bg-foreground/[0.04] hover:bg-foreground/[0.08] text-foreground border border-border rounded-xl text-[12px] font-medium transition-colors cursor-pointer"
+                    >
+                      {tr("Hủy", "Cancel")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleConnectGoogle}
+                    className="btn-base btn-primary h-8 px-4 rounded-xl text-[12px]"
+                  >
+                    <Cloud size={14} strokeWidth={1.75} />
+                    <span>{isConnectingGoogle ? tr("Mở lại trình duyệt", "Reopen browser") : tr("Kết nối Google", "Connect Google")}</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

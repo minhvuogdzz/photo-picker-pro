@@ -147,7 +147,7 @@ export function SheetCodeExtractorModal({ isOpen, onClose, initialTab = "extract
   const [updateFilterStatus, setUpdateFilterStatus] = useState<boolean>(true);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
+  const isConnectingGoogle = googleConnection.status === "CONNECTING";
 
   // Tab 2: Config form state
   const [configTabTitle, setConfigTabTitle] = useState<string>("");
@@ -581,11 +581,10 @@ export function SheetCodeExtractorModal({ isOpen, onClose, initialTab = "extract
 
   // Handle Google OAuth login
   const handleConnectGoogle = async () => {
-    setIsConnectingGoogle(true);
     setErrorMessage(null);
     try {
-      await googleCredentialManager.connectGoogle();
-      if (profile?.spreadsheetId) {
+      const connected = await googleCredentialManager.connectGoogle();
+      if (connected && profile?.spreadsheetId) {
         await fetchSheetTabsMetadata();
         // Reload checked tabs via the auto-run effect (fresh closure after the awaits)
         clearRowsCache();
@@ -593,8 +592,6 @@ export function SheetCodeExtractorModal({ isOpen, onClose, initialTab = "extract
       }
     } catch (err: any) {
       setErrorMessage(tr(`Lỗi kết nối Google: ${err.message || err}`, `Google connection error: ${err.message || err}`));
-    } finally {
-      setIsConnectingGoogle(false);
     }
   };
 
@@ -1056,15 +1053,25 @@ export function SheetCodeExtractorModal({ isOpen, onClose, initialTab = "extract
                 <AlertCircle size={16} className="shrink-0" />
                 <span>{tr("Chưa kết nối tài khoản Google để truy xuất Google Sheet.", "Google account not connected to access Google Sheets.")}</span>
               </div>
-              <button
-                type="button"
-                onClick={handleConnectGoogle}
-                disabled={isConnectingGoogle}
-                className="px-3 py-1 bg-amber-500 text-white rounded-md text-xs font-medium hover:bg-amber-600 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                {isConnectingGoogle ? <RefreshCw size={12} className="animate-spin" /> : <LogIn size={12} />}
-                {tr("Kết nối Google", "Connect Google")}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {isConnectingGoogle && (
+                  <button
+                    type="button"
+                    onClick={() => void googleCredentialManager.cancelGoogleConnect()}
+                    className="px-3 py-1 border border-border text-foreground rounded-md text-xs font-medium hover:bg-foreground/[0.06] transition-colors cursor-pointer"
+                  >
+                    {tr("Hủy", "Cancel")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleConnectGoogle}
+                  className="px-3 py-1 bg-amber-500 text-white rounded-md text-xs font-medium hover:bg-amber-600 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  {isConnectingGoogle ? <RefreshCw size={12} className="animate-spin" /> : <LogIn size={12} />}
+                  {isConnectingGoogle ? tr("Mở lại trình duyệt", "Reopen browser") : tr("Kết nối Google", "Connect Google")}
+                </button>
+              </div>
             </div>
           )}
 

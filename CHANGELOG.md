@@ -2,6 +2,18 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.2.4] - 2026-12-04
+
+**Kết nối Google không còn khóa ứng dụng**
+
+- **Dùng app trong lúc chờ xác thực:** Việc chờ Google trả kết quả chạy ngoài luồng chính. Có thêm nút **Hủy** và **Mở lại trình duyệt**; quá 5 phút thì tự dừng chờ.
+- **Tự quay lại ứng dụng (macOS):** Trang xác thực thành công hỏi mở DH Studio Pro qua liên kết `dhstudiopro://` (tích ô luôn cho phép để lần sau tự mở). Nếu không bấm, cửa sổ app tự nổi lên sau khoảng 8 giây. Windows đưa cửa sổ app lên ngay.
+- **Bảo mật đăng nhập:** Mã PKCE và `state` được tạo ngẫu nhiên an toàn; yêu cầu lạ gửi vào cổng loopback bị bỏ qua.
+
+*(EN Highlights: Connecting Google no longer freezes the app: you can keep working, cancel, or reopen the browser, and the wait stops after 5 minutes. On macOS the success page offers to reopen DH Studio Pro via `dhstudiopro://` and the window comes forward on its own after about 8 seconds; on Windows it comes forward right away. PKCE and state values are now securely random.)*
+
+---
+
 ## [v4.2.3] - 2026-12-01
 
 **Nhãn "Máy chủ dự phòng" gọn gàng trong thanh bên**

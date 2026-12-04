@@ -344,6 +344,19 @@ export function localizeBackendMessage(message: string, lang?: Language): string
     return exactMap[message];
   }
 
+  const oauthErrors: Record<string, string> = {
+    "Không thể mở cổng loopback OAuth": "Could not open the OAuth loopback port",
+    "Không thể lấy thông tin cổng": "Could not read the port information",
+    "Không thể tạo mã ngẫu nhiên OAuth": "Could not generate OAuth random values",
+    "Lỗi chờ OAuth callback": "Failed while waiting for the OAuth callback",
+    "Lỗi cấu hình cổng loopback": "Failed to configure the loopback port",
+    "Lỗi nhận kết nối OAuth callback": "Failed to receive the OAuth callback",
+  };
+  const [oauthPrefix, ...oauthDetail] = message.split(": ");
+  if (oauthErrors[oauthPrefix]) {
+    return `${oauthErrors[oauthPrefix]}: ${oauthDetail.join(": ")}`;
+  }
+
   let m = message.match(/^Đã quét (\d+) file ảnh\.\.\.$/);
   if (m) return `Scanned ${m[1]} image files...`;
 

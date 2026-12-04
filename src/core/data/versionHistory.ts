@@ -18,11 +18,56 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.2.4",
+    date: "2026-12-04",
+    title: "Kết nối Google không còn khóa ứng dụng",
+    titleEn: "Connecting Google no longer freezes the app",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Lỡ bấm nhầm không phải thoát app",
+        titleEn: "A mis-click no longer means restarting",
+        type: "fix",
+        items: [
+          "Ứng dụng dùng bình thường trong lúc chờ bạn xác thực trên trình duyệt.",
+          "Thêm nút \"Hủy\" và \"Mở lại trình duyệt\"; quá 5 phút ứng dụng tự dừng chờ.",
+        ],
+        itemsEn: [
+          "The app stays usable while you sign in from the browser.",
+          "New \"Cancel\" and \"Reopen browser\" buttons; the app stops waiting after 5 minutes.",
+        ],
+      },
+      {
+        title: "Tự quay lại ứng dụng sau khi xác thực",
+        titleEn: "Back to the app after signing in",
+        type: "improvement",
+        items: [
+          "Trên macOS, trình duyệt hỏi mở DH Studio Pro; tích ô luôn cho phép (nếu trình duyệt có) để lần sau tự mở.",
+          "Nếu bạn không bấm, cửa sổ ứng dụng tự nổi lên sau khoảng 8 giây.",
+        ],
+        itemsEn: [
+          "On macOS the browser offers to open DH Studio Pro; tick the always-allow box (if your browser shows one) so it opens by itself next time.",
+          "If you do nothing, the app window comes forward after about 8 seconds.",
+        ],
+      },
+      {
+        title: "Đăng nhập Google an toàn hơn",
+        titleEn: "Safer Google sign-in",
+        type: "security",
+        items: [
+          "Mã bảo vệ phiên đăng nhập được tạo ngẫu nhiên an toàn, và ứng dụng bỏ qua yêu cầu lạ gửi vào cổng chờ xác thực.",
+        ],
+        itemsEn: [
+          "Sign-in protection codes are now securely random, and the app ignores unrelated requests to its sign-in port.",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.2.3",
     date: "2026-12-01",
     title: "Nhãn \"Máy chủ dự phòng\" gọn gàng trong thanh bên",
     titleEn: "Tidier \"Backup server\" indicator in the sidebar",
-    isCurrent: true,
     sections: [
       {
         title: "Nhãn trạng thái không còn che tài khoản",
