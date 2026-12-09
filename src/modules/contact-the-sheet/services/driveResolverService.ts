@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { googleCredentialManager } from "./googleCredentialBridge.ts";
 import { useContactSheetStore } from "../stores/useContactSheetStore.ts";
 import { trText } from "../../../core/lib/i18n.ts";
@@ -5,6 +6,8 @@ import { trText } from "../../../core/lib/i18n.ts";
 export interface DriveFolderItem {
   id: string;
   name: string;
+  mimeType?: string;
+  trashed?: boolean;
   webViewLink?: string;
   parents?: string[];
   modifiedTime?: string;
@@ -32,6 +35,7 @@ export interface DriveResolutionOptions {
   customerName?: string;
   requireOwnerMatch?: boolean;
   currentUserEmail?: string;
+  driveItemIdHint?: string;
 }
 
 export interface ParsedLocalDrivePath {
@@ -165,6 +169,8 @@ export class DriveResolverService {
   private childFoldersCache = new Map<string, DriveFolderItem[]>();
   private localRootToDriveIdCache = new Map<string, string>();
   private leafFolderCache = new Map<string, boolean>();
+  // Tracks empty arrays returned due to transient API/network errors so caches are never poisoned
+  private failedQueryResults = new WeakSet<DriveFolderItem[]>();
   // In-flight requests, so concurrent jobs share one Drive call instead of repeating it
   private inflight = new Map<string, Promise<any>>();
 
@@ -174,6 +180,97 @@ export class DriveResolverService {
     const p = fn().finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
+  }
+
+  private isRetryableDriveStatus(status: number, bodyText: string): boolean {
+    if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+      return true;
+    }
+    if (status === 403) {
+      const lower = bodyText.toLowerCase();
+      return (
+        lower.includes("ratelimitexceeded") ||
+        lower.includes("userratelimitexceeded") ||
+        lower.includes("sharingratelimitexceeded") ||
+        lower.includes("backenderror") ||
+        lower.includes("quotaexceeded")
+      );
+    }
+    return false;
+  }
+
+  private async fetchDriveWithRetry(
+    url: string,
+    initialToken: string,
+    maxRetries: number = 3
+  ): Promise<Response | null> {
+    let activeToken = initialToken;
+    let didRefresh401 = false;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          headers: { Authorization: `Bearer ${activeToken}` },
+        });
+      } catch (networkErr) {
+        if (attempt < maxRetries) {
+          const delayMs = 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 120);
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        console.warn("Network error querying Google Drive API:", networkErr);
+        return null;
+      }
+
+      if (res.status === 401 && !didRefresh401) {
+        didRefresh401 = true;
+        try {
+          activeToken = await googleCredentialManager.getValidAccessToken(true);
+          continue;
+        } catch (refreshErr) {
+          console.warn("Failed to refresh token on 401 in Google Drive API:", refreshErr);
+          return res;
+        }
+      }
+
+      if (res.ok) {
+        return res;
+      }
+
+      const errText = await res.clone().text().catch(() => "");
+      if (attempt < maxRetries && this.isRetryableDriveStatus(res.status, errText)) {
+        const retryAfterHeader = res.headers?.get?.("retry-after");
+        const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+        const delayMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(retryAfterSec * 1000, 5000)
+            : 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 150);
+        console.warn(
+          `[DriveResolver] Retryable HTTP ${res.status} (attempt ${attempt + 1}/${maxRetries}), retrying in ${delayMs}ms`
+        );
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+
+      console.warn(`[DriveResolver] Google Drive API HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      return res;
+    }
+
+    return null;
+  }
+
+  private async tryReadLocalDriveItemIdHint(localPath: string): Promise<string | null> {
+    if (!localPath) return null;
+    if (typeof window === "undefined" || !(window as any).__TAURI_INTERNALS__) {
+      return null;
+    }
+    try {
+      const id = await invoke<string | null>("read_drive_item_id_hint", { path: localPath });
+      return typeof id === "string" && id.trim().length > 0 ? id.trim() : null;
+    } catch {
+      return null;
+    }
   }
 
   public clearCache(): void {
@@ -189,6 +286,7 @@ export class DriveResolverService {
    * Resolves a local or cloud folder to a shareable Google Drive folder link.
    * 
    * Strict Resolution Pipeline:
+   * 0. Verifies native Google Drive Desktop item-ID hint (macOS xattr) live against Drive API.
    * 1. Resolves the configured Local Drive Root to its remote Google Drive Folder ID.
    * 2. Walks down the exact relative path hierarchy from root -> job folder -> final delivery folder.
    * 3. Confines all searches strictly within the configured root directory (descendant verification).
@@ -205,8 +303,10 @@ export class DriveResolverService {
     options?: DriveResolutionOptions
   ): Promise<DriveResolutionResult> {
     const rawFolderName = localFolderPath.split(/[/\\]+/).filter(Boolean).pop() || "folder";
-    const targetFolderName = (options?.finalFolderName || rawFolderName).normalize("NFC").trim();
-    const jobFolderName = (options?.jobFolderName || "").normalize("NFC").trim();
+    const rawTargetFolderName = options?.finalFolderName || rawFolderName;
+    const rawJobFolderName = options?.jobFolderName || "";
+    const targetFolderName = rawTargetFolderName.normalize("NFC").trim();
+    const jobFolderName = rawJobFolderName.normalize("NFC").trim();
     const customerName = (options?.customerName || "").normalize("NFC").trim();
 
     // 1. Mock Mode: Deterministic shareable folder link
@@ -278,15 +378,97 @@ export class DriveResolverService {
       }
     }
 
+    // 4b. Tier 0: Direct verified lookup via native Google Drive Desktop item-id xattr (macOS)
+    // Enforces every invariant live via Drive API: exists, not trashed, folder mimeType,
+    // non-raw (and parent non-raw), inside targetRootFolderId, leaf with files, and owner-matched.
+    const hintId =
+      options?.driveItemIdHint?.trim() ||
+      (await this.tryReadLocalDriveItemIdHint(localFolderPath)) ||
+      "";
+    if (hintId) {
+      try {
+        const hintFolder = await this.getFolderById(token, hintId, true);
+        const isFolderMime =
+          !hintFolder?.mimeType ||
+          hintFolder.mimeType === "application/vnd.google-apps.folder";
+        if (
+          hintFolder?.id &&
+          hintFolder.trashed !== true &&
+          isFolderMime &&
+          !isRawFolder(hintFolder.name)
+        ) {
+          let parentIsRaw = false;
+          if (hintFolder.parents && hintFolder.parents.length > 0) {
+            const parentName = await this.getFolderNameById(token, hintFolder.parents[0]);
+            if (parentName && isRawFolder(parentName)) {
+              parentIsRaw = true;
+            }
+          }
+
+          const insideRoot =
+            !targetRootFolderId ||
+            targetRootFolderId === "root" ||
+            (await this.isDescendantOf(token, hintFolder.id, targetRootFolderId));
+
+          if (
+            !parentIsRaw &&
+            insideRoot &&
+            (await this.isEligibleDeliveryFolder(
+              token,
+              hintFolder,
+              currentUserEmail,
+              requireOwnerMatch
+            ))
+          ) {
+            const shareLink = `https://drive.google.com/drive/folders/${hintFolder.id}?usp=sharing`;
+            this.tryMakeFolderShareable(token, hintFolder.id).catch(() => {});
+
+            return {
+              driveItemId: hintFolder.id,
+              driveWebLink: shareLink,
+              relativePath: targetFolderName,
+              isAccessible: true,
+              resolvedPath: localFolderPath,
+              isOwnerMatched: this.isFolderOwnedByCurrentUser(hintFolder, currentUserEmail),
+            };
+          }
+        }
+      } catch (hintErr) {
+        console.warn("[DriveResolver] Direct Drive item-id hint check failed, falling back:", hintErr);
+      }
+    }
+
     // 5. Tier 1: Exact Hierarchical Path Walk Down
-    // If localFolderPath is inside effectiveLocalRoot, walk down step-by-step
+    // 5a. If localFolderPath is inside effectiveLocalRoot, walk down step-by-step from targetRootFolderId
+    // 5b. If no localDriveRoot is configured, parse localFolderPath directly when it is a macOS/Windows Google Drive mount
     const relativeCheck = this.computeRelativeSegments(effectiveLocalRoot, localFolderPath);
+    let tier1StartId = "";
+    let tier1Segments: string[] = [];
+
     if (relativeCheck.isInside && relativeCheck.segments.length > 0 && targetRootFolderId) {
+      tier1StartId = targetRootFolderId;
+      tier1Segments = relativeCheck.segments;
+    } else if (!effectiveLocalRoot) {
+      const parsedTarget = parseLocalDrivePath(localFolderPath);
+      if (parsedTarget.type === "SHORTCUT_TARGET" && parsedTarget.baseFolderId && parsedTarget.relativeSubPath.length > 0) {
+        tier1StartId = parsedTarget.baseFolderId;
+        tier1Segments = await this.resolveShortcutWalkSegments(
+          token,
+          parsedTarget.baseFolderId,
+          parsedTarget.relativeSubPath
+        );
+      } else if (parsedTarget.type === "MY_DRIVE" && parsedTarget.relativeSubPath.length > 0) {
+        tier1StartId = parsedTarget.baseFolderId || "root";
+        tier1Segments = parsedTarget.relativeSubPath;
+      }
+    }
+
+    if (tier1StartId && tier1Segments.length > 0) {
       try {
         const walkedMatch = await this.walkDownRelativeHierarchy(
           token,
-          targetRootFolderId,
-          relativeCheck.segments,
+          tier1StartId,
+          tier1Segments,
           targetFolderName,
           customerName,
           jobFolderName,
@@ -313,11 +495,12 @@ export class DriveResolverService {
     }
 
     // 6. Tier 2: Scoped Search Under targetRootFolderId
+    // Pass raw untrimmed folder names so buildNameQuery includes exact Drive names with trailing/leading whitespace.
     try {
       const driveMatch = await this.searchDriveForDeliveryFolder(
         token,
-        targetFolderName,
-        jobFolderName,
+        rawTargetFolderName,
+        rawJobFolderName,
         customerName,
         targetRootFolderId,
         currentUserEmail,
@@ -415,21 +598,91 @@ export class DriveResolverService {
     fallbackRemoteId: string,
     cacheKey: string
   ): Promise<string> {
+    // Fast-path on macOS Google Drive Desktop: read exact Drive folder ID from xattr
+    const nativeRootHint = await this.tryReadLocalDriveItemIdHint(localRoot);
+    if (nativeRootHint) {
+      const folder = await this.getFolderById(token, nativeRootHint);
+      if (folder?.id && folder.trashed !== true) {
+        this.localRootToDriveIdCache.set(cacheKey, folder.id);
+        return folder.id;
+      }
+    }
+
     const parsed = parseLocalDrivePath(localRoot);
 
     let startId = fallbackRemoteId || "root";
+    let segments = parsed.relativeSubPath;
     if (parsed.type === "SHORTCUT_TARGET" && parsed.baseFolderId) {
       startId = parsed.baseFolderId;
+      segments = await this.resolveShortcutWalkSegments(token, startId, parsed.relativeSubPath);
     }
 
-    if (parsed.relativeSubPath.length === 0) {
+    if (segments.length === 0) {
       this.localRootToDriveIdCache.set(cacheKey, startId);
       return startId;
     }
 
-    const resolvedId = await this.walkDownPathSegments(token, startId, parsed.relativeSubPath);
-    this.localRootToDriveIdCache.set(cacheKey, resolvedId);
+    const { folderId: resolvedId, hadFailure } = await this.walkDownPathSegmentsDetailed(
+      token,
+      startId,
+      segments
+    );
+    if (!hadFailure) {
+      this.localRootToDriveIdCache.set(cacheKey, resolvedId);
+    }
     return resolvedId;
+  }
+
+  /**
+   * On macOS Google Drive Desktop, `.shortcut-targets-by-id/<baseFolderId>/<TargetName>/...`
+   * repeats the shortcut target folder's own name as `segments[0]`.
+   * Detects when `segments[0]` is the base folder itself rather than a child subfolder and skips it,
+   * while remaining compatible with structures where `segments[0]` is a real child folder.
+   */
+  public async resolveShortcutWalkSegments(
+    token: string,
+    baseFolderId: string,
+    segments: string[]
+  ): Promise<string[]> {
+    if (!baseFolderId || segments.length === 0) {
+      return segments;
+    }
+
+    const children = await this.getChildFolders(token, baseFolderId);
+    if (this.failedQueryResults.has(children)) {
+      return segments;
+    }
+
+    const firstMatch = children.find((c) => areFolderNamesEqual(c.name, segments[0]));
+    const secondDirectMatch =
+      segments.length >= 2
+        ? children.find((c) => areFolderNamesEqual(c.name, segments[1]))
+        : undefined;
+
+    if (!firstMatch) {
+      if (secondDirectMatch) {
+        return segments.slice(1);
+      }
+      if (segments.length === 1) {
+        const baseFolder = await this.getFolderById(token, baseFolderId);
+        if (baseFolder?.name && areFolderNamesEqual(baseFolder.name, segments[0])) {
+          return [];
+        }
+      }
+      return segments;
+    }
+
+    if (secondDirectMatch) {
+      const nestedChildren = await this.getChildFolders(token, firstMatch.id);
+      if (
+        !this.failedQueryResults.has(nestedChildren) &&
+        !nestedChildren.some((c) => areFolderNamesEqual(c.name, segments[1]))
+      ) {
+        return segments.slice(1);
+      }
+    }
+
+    return segments;
   }
 
   /**
@@ -440,11 +693,25 @@ export class DriveResolverService {
     startFolderId: string,
     segments: string[]
   ): Promise<string> {
+    const { folderId } = await this.walkDownPathSegmentsDetailed(token, startFolderId, segments);
+    return folderId;
+  }
+
+  private async walkDownPathSegmentsDetailed(
+    token: string,
+    startFolderId: string,
+    segments: string[]
+  ): Promise<{ folderId: string; hadFailure: boolean }> {
     let currId = startFolderId;
+    let hadFailure = false;
 
     for (const seg of segments) {
       if (!seg) continue;
       const children = await this.getChildFolders(token, currId);
+      if (this.failedQueryResults.has(children)) {
+        hadFailure = true;
+        return { folderId: currId, hadFailure };
+      }
       const match = children.find((c) => areFolderNamesEqual(c.name, seg));
 
       if (match) {
@@ -460,12 +727,12 @@ export class DriveResolverService {
           currId = looseMatch.id;
         } else {
           // If intermediate segment not found, return deepest reached
-          return currId;
+          return { folderId: currId, hadFailure };
         }
       }
     }
 
-    return currId;
+    return { folderId: currId, hadFailure };
   }
 
   /**
@@ -483,6 +750,7 @@ export class DriveResolverService {
   ): Promise<{ id: string; name: string; ownedByMe?: boolean } | null> {
     let currentId = rootFolderId;
     let lastMatchedFolder: DriveFolderItem | null = null;
+    let matchedSegmentCount = 0;
 
     for (let i = 0; i < relativeSegments.length; i++) {
       const seg = relativeSegments[i];
@@ -520,12 +788,27 @@ export class DriveResolverService {
       if (nextChild) {
         currentId = nextChild.id;
         lastMatchedFolder = nextChild;
+        matchedSegmentCount = i + 1;
       } else {
         break;
       }
     }
 
     if (!lastMatchedFolder || currentId === rootFolderId) {
+      return null;
+    }
+
+    // Do not pick a sibling customer's folder from an ancestor directory (e.g. month/day folder)
+    // if the walk stopped before reaching the customer/job folder or final delivery folder.
+    const reachedTargetOrJob =
+      matchedSegmentCount >= relativeSegments.length ||
+      areFolderNamesEqual(lastMatchedFolder.name, targetFolderName) ||
+      (Boolean(jobFolderName) && areFolderNamesEqual(lastMatchedFolder.name, jobFolderName!)) ||
+      (matchedSegmentCount === relativeSegments.length - 1 &&
+        relativeSegments.length >= 2 &&
+        areFolderNamesEqual(lastMatchedFolder.name, relativeSegments[relativeSegments.length - 2]));
+
+    if (!reachedTargetOrJob) {
       return null;
     }
 
@@ -572,9 +855,28 @@ export class DriveResolverService {
     // then pick its leaf delivery subfolder (or itself if it's already a leaf delivery folder).
     // This handles both renamed subfolders (where jobFolderName === targetFolderName) and legacy subfolders.
     if (cleanJobName) {
-      const jobNameCond = this.buildNameQuery(cleanJobName);
+      const jobNameCond = this.buildNameQuery(jobFolderName || cleanJobName);
       const jobQuery = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and ${jobNameCond}`;
-      const jobCandidates = await this.queryDriveFiles(token, jobQuery, "modifiedTime desc", 15);
+      let jobCandidates = await this.queryDriveFiles(token, jobQuery, "modifiedTime desc", 20);
+
+      // Fallback for Drive folder names with trailing/extra whitespace, emojis, or punctuation
+      if (jobCandidates.length === 0) {
+        const fuzzyCond = this.buildContainsQuery(cleanJobName);
+        if (fuzzyCond) {
+          const fuzzyQuery = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and ${fuzzyCond}`;
+          const fuzzyCandidates = await this.queryDriveFiles(token, fuzzyQuery, "modifiedTime desc", 20);
+          jobCandidates = fuzzyCandidates.filter((c) => areFolderNamesEqual(c.name, cleanJobName));
+        }
+      }
+
+      if (jobCandidates.length === 0) {
+        const tokenCond = this.buildTokenContainsQuery(cleanJobName);
+        if (tokenCond) {
+          const tokenQuery = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and ${tokenCond}`;
+          const tokenCandidates = await this.queryDriveFiles(token, tokenQuery, "modifiedTime desc", 40);
+          jobCandidates = tokenCandidates.filter((c) => areFolderNamesEqual(c.name, cleanJobName));
+        }
+      }
 
       // Filter job candidates
       for (const jobFolder of jobCandidates) {
@@ -600,9 +902,27 @@ export class DriveResolverService {
     }
 
     // Strategy B: Search Drive directly by targetFolderName, ordered by modifiedTime desc
-    const targetNameCond = this.buildNameQuery(cleanTargetName);
+    const targetNameCond = this.buildNameQuery(targetFolderName);
     const targetQuery = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and ${targetNameCond}`;
-    const rawCandidates = await this.queryDriveFiles(token, targetQuery, "modifiedTime desc", 25);
+    let rawCandidates = await this.queryDriveFiles(token, targetQuery, "modifiedTime desc", 40);
+
+    if (rawCandidates.length === 0) {
+      const fuzzyCond = this.buildContainsQuery(cleanTargetName);
+      if (fuzzyCond) {
+        const fuzzyQuery = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and ${fuzzyCond}`;
+        const fuzzyCandidates = await this.queryDriveFiles(token, fuzzyQuery, "modifiedTime desc", 40);
+        rawCandidates = fuzzyCandidates.filter((c) => areFolderNamesEqual(c.name, cleanTargetName));
+      }
+    }
+
+    if (rawCandidates.length === 0) {
+      const tokenCond = this.buildTokenContainsQuery(cleanTargetName);
+      if (tokenCond) {
+        const tokenQuery = `mimeType = 'application/vnd.google-apps.folder' and trashed = false and ${tokenCond}`;
+        const tokenCandidates = await this.queryDriveFiles(token, tokenQuery, "modifiedTime desc", 60);
+        rawCandidates = tokenCandidates.filter((c) => areFolderNamesEqual(c.name, cleanTargetName));
+      }
+    }
 
     // Filter candidates
     const eligibleCandidates: DriveFolderItem[] = [];
@@ -737,6 +1057,25 @@ export class DriveResolverService {
       }
     }
 
+    // Depth-2 support for studio layout `<Customer>/<wrapper e.g. màu chuẩn>/<Customer>`:
+    // Only descend through intermediate non-target wrapper folders into a grandchild matching `targetFolderName`.
+    if (targetFolderName) {
+      for (const child of ordered) {
+        if (areFolderNamesEqual(child.name, targetFolderName)) {
+          continue;
+        }
+        const grandChildren = await this.getChildFolders(token, child.id);
+        const matchedGrandChildren = grandChildren.filter(
+          (gc) => !isRawFolder(gc.name) && areFolderNamesEqual(gc.name, targetFolderName)
+        );
+        for (const gc of matchedGrandChildren) {
+          if (await this.isEligibleDeliveryFolder(token, gc, currentUserEmail, requireOwnerMatch)) {
+            return gc;
+          }
+        }
+      }
+    }
+
     return null;
   }
 
@@ -785,14 +1124,22 @@ export class DriveResolverService {
 
     return this.dedupe(`leaf:${folderId}`, async () => {
       const subFolders = await this.getChildFolders(token, folderId);
+      if (this.failedQueryResults.has(subFolders)) {
+        return false;
+      }
+
       let isLeaf = false;
+      let filesFailed = false;
       if (subFolders.length === 0) {
         const fileQuery = `'${folderId}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`;
         const files = await this.queryDriveFiles(token, fileQuery, "modifiedTime desc", 1);
-        isLeaf = files.length > 0;
+        filesFailed = this.failedQueryResults.has(files);
+        isLeaf = !filesFailed && files.length > 0;
       }
 
-      this.leafFolderCache.set(folderId, isLeaf);
+      if (!filesFailed) {
+        this.leafFolderCache.set(folderId, isLeaf);
+      }
       return isLeaf;
     });
   }
@@ -840,7 +1187,7 @@ export class DriveResolverService {
     token: string,
     folderId: string,
     ancestorId: string,
-    maxDepth: number = 8
+    maxDepth: number = 12
   ): Promise<boolean> {
     if (!folderId || !ancestorId) return false;
     if (folderId === ancestorId) return true;
@@ -890,19 +1237,63 @@ export class DriveResolverService {
     return false;
   }
 
+  private escapeDriveQueryLiteral(value: string): string {
+    return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  }
+
   public buildNameQuery(name: string): string {
-    const nfc = name.normalize("NFC").trim();
-    const nfd = name.normalize("NFD").trim();
-    const escNfc = nfc.replace(/'/g, "\\'");
-    const escNfd = nfd.replace(/'/g, "\\'");
-    if (escNfc === escNfd) {
-      return `name = '${escNfc}'`;
+    const rawNfc = name.normalize("NFC");
+    const rawNfd = name.normalize("NFD");
+    const trimNfc = rawNfc.trim();
+    const trimNfd = rawNfd.trim();
+    const variants = Array.from(new Set([trimNfc, trimNfd, rawNfc, rawNfd].filter((v) => v.length > 0)));
+    const clauses = variants.map((v) => `name = '${this.escapeDriveQueryLiteral(v)}'`);
+    if (clauses.length === 1) {
+      return clauses[0];
     }
-    return `(name = '${escNfc}' or name = '${escNfd}')`;
+    return `(${clauses.join(" or ")})`;
+  }
+
+  private buildContainsQuery(name: string): string | null {
+    const collapsed = name.normalize("NFC").trim().replace(/\s+/g, " ");
+    if (!collapsed) return null;
+    const esc = this.escapeDriveQueryLiteral(collapsed);
+    return `name contains '${esc}'`;
   }
 
   /**
-   * Queries child folders inside parentId with caching and large pageSize.
+   * Builds a token-based Drive `contains` query using clean Unicode letter/digit tokens.
+   * Google Drive's full-text `name contains` index breaks on emojis, trailing spaces,
+   * leading underscores, and mixed punctuation (e.g., `3-12 10h _hihihi_55 - 😊😊 `);
+   * querying its most selective alphanumeric tokens and post-filtering with `areFolderNamesEqual`
+   * reliably matches without false positives.
+   */
+  public buildTokenContainsQuery(name: string): string | null {
+    const rawTokens = name.normalize("NFC").match(/[\p{L}\p{N}]+/gu) || [];
+    if (rawTokens.length === 0) return null;
+
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const t of rawTokens) {
+      const key = t.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(t);
+      }
+    }
+
+    const strong = unique.filter((t) => t.length >= 2);
+    const pool = strong.length > 0 ? strong : unique;
+    const selected = [...pool].sort((a, b) => b.length - a.length).slice(0, 3);
+    if (selected.length === 0) return null;
+
+    const clauses = selected.map((tok) => `name contains '${this.escapeDriveQueryLiteral(tok)}'`);
+    return clauses.length === 1 ? clauses[0] : `(${clauses.join(" and ")})`;
+  }
+
+  /**
+   * Queries all child folders inside parentId with pagination (up to 5,000 folders) and caching.
+   * Never caches failed/rate-limited responses.
    */
   public async getChildFolders(
     token: string,
@@ -914,8 +1305,10 @@ export class DriveResolverService {
 
     return this.dedupe(`children:${parentId}`, async () => {
       const query = `'${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-      const folders = await this.queryDriveFiles(token, query, "modifiedTime desc", 100);
-      this.childFoldersCache.set(parentId, folders);
+      const folders = await this.queryDriveFiles(token, query, "modifiedTime desc", 1000, true);
+      if (!this.failedQueryResults.has(folders)) {
+        this.childFoldersCache.set(parentId, folders);
+      }
       return folders;
     });
   }
@@ -924,49 +1317,48 @@ export class DriveResolverService {
     token: string,
     query: string,
     orderBy: string = "modifiedTime desc",
-    pageSize: number = 50
+    pageSize: number = 50,
+    paginateAll: boolean = false
   ): Promise<DriveFolderItem[]> {
-    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&orderBy=${encodeURIComponent(orderBy)}&fields=files(id,name,webViewLink,parents,modifiedTime,owners,ownedByMe)&pageSize=${pageSize}&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+    const allFiles: DriveFolderItem[] = [];
+    let pageToken: string | undefined = undefined;
+    const maxPages = paginateAll ? 5 : 1;
 
-    let res: Response | null = null;
-    try {
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+    for (let page = 0; page < maxPages; page++) {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+      const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&orderBy=${encodeURIComponent(orderBy)}&fields=nextPageToken,files(id,name,webViewLink,parents,modifiedTime,owners,ownedByMe)&pageSize=${pageSize}&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`;
 
-      if (res.status === 401) {
-        try {
-          const freshToken = await googleCredentialManager.getValidAccessToken(true);
-          res = await fetch(url, {
-            headers: { Authorization: `Bearer ${freshToken}` },
-          });
-        } catch (refreshErr) {
-          console.warn("Failed to refresh token on 401 in queryDriveFiles:", refreshErr);
+      const res = await this.fetchDriveWithRetry(url, token);
+      if (!res || !res.ok) {
+        if (allFiles.length > 0) {
+          break;
+        }
+        const failedEmpty: DriveFolderItem[] = [];
+        this.failedQueryResults.add(failedEmpty);
+        return failedEmpty;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      const files: DriveFolderItem[] = data.files || [];
+
+      for (const file of files) {
+        if (file.id) {
+          this.folderMetadataCache.set(file.id, file);
+          if (file.name) {
+            this.parentNameCache.set(file.id, file.name);
+          }
         }
       }
-    } catch (networkErr) {
-      console.warn("Network error querying Google Drive files API:", networkErr);
-      return [];
-    }
 
-    if (!res || !res.ok) {
-      return [];
-    }
+      allFiles.push(...files);
 
-    const data = await res.json().catch(() => ({}));
-    const files: DriveFolderItem[] = data.files || [];
-
-    // Cache metadata
-    for (const file of files) {
-      if (file.id) {
-        this.folderMetadataCache.set(file.id, file);
-        if (file.name) {
-          this.parentNameCache.set(file.id, file.name);
-        }
+      if (!paginateAll || !data.nextPageToken) {
+        break;
       }
+      pageToken = data.nextPageToken;
     }
 
-    return files;
+    return allFiles;
   }
 
   public async getFolderById(
@@ -978,12 +1370,12 @@ export class DriveResolverService {
       return this.folderMetadataCache.get(folderId)!;
     }
 
-    try {
-      const url = `https://www.googleapis.com/drive/v3/files/${folderId}?fields=id,name,webViewLink,parents,modifiedTime,owners,ownedByMe&supportsAllDrives=true`;
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-      if (res.ok) {
-        const data: DriveFolderItem = await res.json();
-        if (data.id) {
+    const fetchOne = async (): Promise<DriveFolderItem | null> => {
+      const url = `https://www.googleapis.com/drive/v3/files/${folderId}?fields=id,name,mimeType,trashed,webViewLink,parents,modifiedTime,owners,ownedByMe&supportsAllDrives=true`;
+      const res = await this.fetchDriveWithRetry(url, token);
+      if (res && res.ok) {
+        const data: DriveFolderItem | null = await res.json().catch(() => null);
+        if (data?.id) {
           this.folderMetadataCache.set(data.id, data);
           if (data.name) {
             this.parentNameCache.set(data.id, data.name);
@@ -991,10 +1383,13 @@ export class DriveResolverService {
           return data;
         }
       }
-    } catch {
-      // ignore
+      return null;
+    };
+
+    if (forceFresh) {
+      return fetchOne();
     }
-    return null;
+    return this.dedupe(`meta:${folderId}`, fetchOne);
   }
 
   public async getFolderNameById(token: string, folderId: string): Promise<string | null> {
@@ -1006,6 +1401,14 @@ export class DriveResolverService {
   }
 
   public async tryMakeFolderShareable(token: string, folderId: string): Promise<void> {
+    const conn = useContactSheetStore.getState().googleConnection;
+    const hasFullDriveWrite =
+      Boolean(conn?.sharingAutomationEnabled) ||
+      Boolean(conn?.grantedScopes?.includes("https://www.googleapis.com/auth/drive"));
+    if (!hasFullDriveWrite) {
+      return;
+    }
+
     try {
       const url = `https://www.googleapis.com/drive/v3/files/${folderId}/permissions?supportsAllDrives=true`;
       await fetch(url, {

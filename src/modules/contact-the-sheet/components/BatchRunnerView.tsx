@@ -279,7 +279,8 @@ export function BatchRunnerView() {
         activeProfile,
         allSheetRows,
         isSandbox,
-        (msg) => setScanProgress({ current: 65, total: 100, message: msg })
+        (msg) => setScanProgress({ current: 65, total: 100, message: msg }),
+        true
       );
 
       setScanProgress({

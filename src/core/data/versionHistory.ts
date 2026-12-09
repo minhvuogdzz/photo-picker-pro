@@ -18,11 +18,47 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.2.5",
+    date: "2026-12-09",
+    title: "Contact the Sheet: Sửa triệt để lỗi thiếu link Google Drive khi quét hàng loạt",
+    titleEn: "Contact the Sheet: Permanently fixed missing Google Drive links during batch scans",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Nhận diện chính xác tuyệt đối mọi thư mục khách trên Google Drive",
+        titleEn: "Exact Drive folder resolution for every customer folder",
+        type: "fix",
+        items: [
+          "Trên macOS Google Drive Desktop, đọc trực tiếp mã nhận diện Drive gốc của thư mục (xattr) và xác thực trực tiếp qua Drive API (đúng chủ sở hữu, đúng thư mục gốc cấu hình, không lấy nhầm thư mục Ảnh gốc/RAW) để ra link tức thì ngay cả khi tên có dấu cách thừa cuối tên, emoji hay ký tự đặc biệt.",
+          "Sửa lỗi đi xuống đường dẫn shortcut (.shortcut-targets-by-id) bỏ qua đúng tên thư mục gốc của shortcut thay vì bị dừng sớm ở tầng ngoài.",
+          "Giữ nguyên dấu cách cuối tên khi truy vấn Drive API, bổ sung tìm kiếm theo từ khóa sạch (bỏ emoji/ký tự đặc biệt) và hỗ trợ cấu trúc lồng 2 tầng (<Tên khách>/màu chuẩn/<Tên khách>).",
+        ],
+        itemsEn: [
+          "On macOS Google Drive Desktop, reads the native Drive item ID directly from extended attributes and verifies it live against the Drive API (ownership, configured root scope, non-RAW leaf check) for instant exact resolution even with trailing spaces, emoji, or special characters.",
+          "Fixed .shortcut-targets-by-id hierarchy traversal so the shortcut target's own folder name is skipped instead of stalling at the outer folder.",
+          "Preserves trailing spaces in exact Drive queries, adds clean alphanumeric token fallback queries for emoji/punctuation names, and supports 2-level nested delivery layouts (<Customer>/<wrapper>/<Customer>).",
+        ],
+      },
+      {
+        title: "Ổn định khi quét hàng loạt nhiều thư mục cùng lúc",
+        titleEn: "Reliable large batch Drive scanning",
+        type: "improvement",
+        items: [
+          "Tự động thử lại có giãn cách khi gặp giới hạn tốc độ Drive API (HTTP 429/403 rate limit/5xx) hoặc token hết hạn (401), không lưu cache kết quả lỗi rỗng.",
+          "Hỗ trợ phân trang đầy đủ (nextPageToken) cho thư mục tháng có trên 100 thư mục con, giảm tải đồng thời xuống 3 luồng và tự quét bù tuần tự nếu có thư mục bị lỡ link.",
+        ],
+        itemsEn: [
+          "Automatically retries with exponential backoff on transient Drive API rate limits (HTTP 429/403/5xx) and refreshes expired tokens (401) without poisoning caches with empty results.",
+          "Follows full nextPageToken pagination beyond 100 subfolders, caps concurrent Drive lookups at 3, and runs a sequential recovery pass for any missed links.",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.2.4",
     date: "2026-12-04",
     title: "Kết nối Google không còn khóa ứng dụng",
     titleEn: "Connecting Google no longer freezes the app",
-    isCurrent: true,
     sections: [
       {
         title: "Lỡ bấm nhầm không phải thoát app",

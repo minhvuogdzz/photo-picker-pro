@@ -6,14 +6,14 @@ import type {
 } from "../types/index.ts";
 import { finalFolderResolver, type FolderTopologyEntry } from "./finalFolderResolver.ts";
 import { folderParserService } from "./folderParserService.ts";
-import { driveResolverService } from "./driveResolverService.ts";
+import { driveResolverService, isDeliveryFolder, isRawFolder } from "./driveResolverService.ts";
 import { jobMatchingService, type SheetRowRecord } from "./jobMatchingService.ts";
 import { useContactSheetStore } from "../stores/useContactSheetStore.ts";
 import { trText } from "../../../core/lib/i18n.ts";
 import folderTreesFixture from "../../../../tests/fixtures/contact-the-sheet/folder-trees.json" with { type: "json" };
 
-/** Max jobs whose Drive lookup runs at the same time (keeps clear of Drive API rate limits). */
-const DRIVE_RESOLVE_CONCURRENCY = 5;
+/** Max jobs whose Drive lookup runs at the same time (keeps clear of Drive API burst limits). */
+const DRIVE_RESOLVE_CONCURRENCY = 3;
 
 export class FolderScannerService {
   /**
@@ -42,7 +42,8 @@ export class FolderScannerService {
     profile: WorkspaceProfile,
     sheetRows: SheetRowRecord[] = [],
     isMock: boolean = false,
-    onProgress?: (msg: string) => void
+    onProgress?: (msg: string) => void,
+    skipSmartExpansion: boolean = false
   ): Promise<DiscoveredJob[]> {
     const discoveredJobs: DiscoveredJob[] = [];
 
@@ -135,7 +136,9 @@ export class FolderScannerService {
       };
     };
 
-    const expandedRootPaths = await this.resolveSmartInputFolders(rootPaths);
+    const expandedRootPaths = skipSmartExpansion
+      ? rootPaths
+      : await this.resolveSmartInputFolders(rootPaths);
     for (const rootPath of expandedRootPaths) {
       if (onProgress) onProgress(trText(`Đang quét cấu trúc thư mục: ${rootPath}...`, `Scanning folder structure: ${rootPath}...`));
 
@@ -156,9 +159,13 @@ export class FolderScannerService {
       const jobRootEntries = topology.filter((e) => e.depth === 1);
 
       // If the folder has <= 1 child (e.g. single customer folder with 0 or 1 subfolder like JPG/Chưa sửa),
+      // OR its children look like internal customer subfolders (RAW/Ảnh gốc + File hoàn thiện/JPG),
       // the root path itself is the single job folder.
-      // If the folder contains > 1 child folders, each child folder represents an individual job.
-      if (jobRootEntries.length <= 1) {
+      // Otherwise, each child folder represents an individual customer job.
+      const looksLikeInternalSubfolders =
+        jobRootEntries.length > 1 &&
+        jobRootEntries.some((e) => isRawFolder(e.folder_name) || isDeliveryFolder(e.folder_name));
+      if (jobRootEntries.length <= 1 || looksLikeInternalSubfolders) {
         const resolved = finalFolderResolver.resolveDeepestDeliveryFolder(topology);
         const rootName = topology[0].folder_name;
         items.push({
@@ -212,6 +219,7 @@ export class FolderScannerService {
             customerName: metadata.customerName,
             requireOwnerMatch,
             currentUserEmail,
+            driveItemIdHint: resolved.driveItemIdHint,
           }
         );
       } catch (err: any) {
@@ -278,6 +286,55 @@ export class FolderScannerService {
     await Promise.all(
       Array.from({ length: Math.min(DRIVE_RESOLVE_CONCURRENCY, items.length) }, () => worker())
     );
+
+    // Phase 2b: Sequential recovery pass for any job whose Drive link was missed during concurrent scan
+    // (e.g., transient Google Drive API burst limit or Drive Desktop sync lag).
+    const missingLinkIndices = results
+      .map((job, idx) => (!job?.driveWebLink ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (missingLinkIndices.length > 0 && items.length > 1) {
+      await new Promise((r) => setTimeout(r, 400));
+      for (let retryPos = 0; retryPos < missingLinkIndices.length; retryPos++) {
+        const idx = missingLinkIndices[retryPos];
+        const item = items[idx];
+        const job = results[idx];
+        if (!item || !job) continue;
+
+        if (onProgress) {
+          onProgress(
+            trText(
+              `Đang thử tra cứu lại link Drive (${retryPos + 1}/${missingLinkIndices.length}): ${item.jobFolderName}...`,
+              `Retrying Drive link lookup (${retryPos + 1}/${missingLinkIndices.length}): ${item.jobFolderName}...`
+            )
+          );
+        }
+
+        try {
+          const retryResult = await driveResolverService.resolveLocalFolderToDriveLink(
+            item.resolved.folderPath,
+            localRootPath,
+            remoteRootDriveId,
+            false,
+            {
+              finalFolderName: item.resolved.folderName,
+              jobFolderName: item.jobFolderName,
+              customerName: item.metadata.customerName,
+              requireOwnerMatch,
+              currentUserEmail,
+              driveItemIdHint: item.resolved.driveItemIdHint,
+            }
+          );
+          if (retryResult?.driveWebLink) {
+            job.driveItemId = retryResult.driveItemId;
+            job.driveWebLink = retryResult.driveWebLink;
+          }
+        } catch (retryErr) {
+          console.warn("Drive retry warning for", item.resolved.folderPath, retryErr);
+        }
+      }
+    }
+
     discoveredJobs.push(...results);
 
     return discoveredJobs;

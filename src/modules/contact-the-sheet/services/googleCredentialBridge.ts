@@ -147,6 +147,7 @@ class GoogleCredentialManager {
   private inMemoryRefreshToken: string | null = null;
   private tokenExpiresAt: number = 0;
   private activeAccountEmail: string | null = null;
+  private refreshInflight: Promise<string> | null = null;
 
   constructor() {
     this.restoreSavedSession();
@@ -321,8 +322,20 @@ class GoogleCredentialManager {
 
   /**
    * Refreshes the Google access token using the securely stored refresh token.
+   * Deduplicated so concurrent Drive/Sheets workers share a single refresh round-trip.
    */
   public async refreshAccessToken(accountEmail: string): Promise<string> {
+    if (this.refreshInflight) {
+      return this.refreshInflight;
+    }
+    const promise = this.performRefreshAccessToken(accountEmail).finally(() => {
+      this.refreshInflight = null;
+    });
+    this.refreshInflight = promise;
+    return promise;
+  }
+
+  private async performRefreshAccessToken(accountEmail: string): Promise<string> {
     useContactSheetStore.getState().setGoogleConnection({ status: "TOKEN_REFRESHING" });
 
     let refreshToken: string | null = null;

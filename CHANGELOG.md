@@ -2,6 +2,19 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.2.5] - 2026-12-09
+
+**Contact the Sheet: Sửa triệt để lỗi một số thư mục khách bị thiếu link Google Drive khi quét**
+
+- **Đọc trực tiếp mã Drive gốc trên macOS (Tầng 0):** Khi quét thư mục đồng bộ từ Google Drive Desktop trên macOS, ứng dụng đọc trực tiếp thuộc tính `com.google.drivefs.item-id#S` và xác thực live qua Google Drive API (tồn tại, không trong thùng rác, không phải thư mục ảnh gốc/RAW, nằm đúng trong thư mục gốc đã cấu hình, là thư mục lá chứa ảnh và thuộc tài khoản đang kết nối). Link ra ngay tức thì, miễn nhiễm với dấu cách thừa ở cuối tên, emoji hay ký tự đặc biệt.
+- **Sửa lỗi đường dẫn shortcut `.shortcut-targets-by-id` (Tầng 1):** Tự nhận biết và bỏ qua tên chính thư mục gốc của shortcut khi đi xuống cây thư mục cấu hình (tránh bị dừng ở thư mục ngoài như `Photoshop ` thay vì đi tới `Vương/Tháng 12/...`).
+- **Sửa truy vấn tên có dấu cách thừa, emoji & thư mục lồng 2 tầng (Tầng 2):** Giữ nguyên tên gốc chưa `.trim()` khi truy vấn `name =`, bổ sung tìm kiếm theo từ khóa chữ/số sạch (bỏ emoji/gạch nối/gạch dưới) kèm lọc khớp tên chặt chẽ, và hỗ trợ cấu trúc `<Khách>/màu chuẩn/<Khách>`.
+- **Ổn định tuyệt đối khi quét batch lớn:** Tự động retry có backoff cho HTTP 401/429/403 rate-limit/5xx, không cache kết quả lỗi, phân trang đầy đủ `nextPageToken` (>100 thư mục con), giới hạn 3 luồng đồng thời + lượt quét bù tuần tự và gộp refresh token đồng thời.
+
+*(EN Highlights: Contact the Sheet permanently fixes missing Google Drive links on batch scans. Adds live-verified macOS Google Drive Desktop xattr item-ID lookup (Tier 0), fixes `.shortcut-targets-by-id` root segment skipping (Tier 1), preserves trailing spaces in Drive name queries with clean token-based fallback and 2-level `<Customer>/<wrapper>/<Customer>` support (Tier 2), plus retry/backoff, anti-cache-poisoning, `nextPageToken` pagination, concurrency capping, and a sequential recovery pass.)*
+
+---
+
 ## [v4.2.4] - 2026-12-04
 
 **Kết nối Google không còn khóa ứng dụng**

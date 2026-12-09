@@ -646,3 +646,378 @@ test("Drive Resolver Strategy A: Finds leaf delivery folder even when jobFolderN
   assert.equal(match.id, "delivery_subfolder_id");
   assert.equal(match.webViewLink, "https://drive.google.com/folders/delivery_subfolder_id");
 });
+
+test("Drive Resolver: retries transient HTTP 429 rate limits and never poisons childFoldersCache on failure", async () => {
+  const service = new DriveResolverService();
+  const originalFetch = globalThis.fetch;
+
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts++;
+    if (attempts === 1) {
+      return new Response(JSON.stringify({ error: { message: "Rate Limit Exceeded" } }), {
+        status: 429,
+        headers: { "retry-after": "0" },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        files: [{ id: "child_after_retry", name: "Khách A", ownedByMe: true }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  try {
+    const folders = await service.getChildFolders("token", "parent_rate_limited");
+    assert.equal(attempts, 2, "Should retry once after HTTP 429");
+    assert.equal(folders.length, 1);
+    assert.equal(folders[0].id, "child_after_retry");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Drive Resolver: getChildFolders follows nextPageToken pagination beyond 100 subfolders", async () => {
+  const service = new DriveResolverService();
+  const originalFetch = globalThis.fetch;
+
+  let pageCalls = 0;
+  globalThis.fetch = (async (input: any) => {
+    pageCalls++;
+    const url = String(input);
+    if (!url.includes("pageToken=")) {
+      return new Response(
+        JSON.stringify({
+          nextPageToken: "page_2_tok",
+          files: [{ id: "folder_1", name: "Khách 1", ownedByMe: true }],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        files: [{ id: "folder_101", name: "Khách 101", ownedByMe: true }],
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  try {
+    const folders = await service.getChildFolders("token", "big_month_folder");
+    assert.equal(pageCalls, 2, "Must fetch second page via nextPageToken");
+    assert.equal(folders.length, 2);
+    assert.equal(folders[1].id, "folder_101");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Drive Resolver: failed leaf check is never cached so a subsequent retry can succeed", async () => {
+  const service = new DriveResolverService();
+  const originalFetch = globalThis.fetch;
+
+  let failMode = true;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (failMode) {
+      return new Response(JSON.stringify({ error: { message: "userRateLimitExceeded" } }), {
+        status: 403,
+      });
+    }
+    if (url.includes("mimeType%20!%3D")) {
+      return new Response(JSON.stringify({ files: [{ id: "img_1", name: "IMG_1.JPG" }] }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ files: [] }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    // Override retry delay via maxRetries=0 by mocking fetchDriveWithRetry to return 403 immediately during failMode
+    const origRetry = (service as any).fetchDriveWithRetry.bind(service);
+    (service as any).fetchDriveWithRetry = (url: string, token: string) =>
+      origRetry(url, token, failMode ? 0 : 1);
+
+    const firstTry = await service.isLeafFolderWithFiles("token", "folder_transient");
+    assert.equal(firstTry, false);
+
+    failMode = false;
+    const secondTry = await service.isLeafFolderWithFiles("token", "folder_transient");
+    assert.equal(secondTry, true, "Transient failure must NOT be cached as non-leaf");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Drive Resolver: Strategy A & B match Drive folders with trailing spaces via contains fallback", async () => {
+  const service = new DriveResolverService();
+
+  (service as any).queryDriveFiles = async (_token: string, q: string) => {
+    if (q.includes("mimeType != ")) return [{ id: "file_1", name: "001.jpg" }];
+    if (q.includes("name contains '02-12 14h Lan Anh'")) {
+      return [
+        {
+          id: "folder_trailing_space",
+          name: "02-12 14h Lan Anh ",
+          ownedByMe: true,
+          modifiedTime: "2026-12-02T10:00:00Z",
+        },
+      ];
+    }
+    return [];
+  };
+
+  const match = await service.searchDriveForDeliveryFolder(
+    "mock_token",
+    "02-12 14h Lan Anh",
+    "02-12 14h Lan Anh",
+    "Lan Anh",
+    "root",
+    "me@studio.com",
+    true
+  );
+
+  assert.ok(match, "Must find folder whose Drive name has a trailing space");
+  assert.equal(match.id, "folder_trailing_space");
+});
+
+test("Drive Resolver: direct shortcut mount path works in Tier 1 even when localDriveRoot is empty", async () => {
+  const service = new DriveResolverService();
+  googleCredentialManager.getValidAccessToken = async () => "mock_token";
+
+  (service as any).queryDriveFiles = async (_token: string, q: string) => {
+    if (q.includes("mimeType != ")) return [{ id: "img_1", name: "IMG_1.jpg" }];
+    if (q.includes("'shortcut_base_123' in parents")) {
+      return [{ id: "dir_thang12", name: "Tháng 12", ownedByMe: true }];
+    }
+    if (q.includes("'dir_thang12' in parents")) {
+      return [{ id: "dir_khach_x", name: "02-12 10h Minh Anh", ownedByMe: true }];
+    }
+    return [];
+  };
+  (service as any).getFolderById = async (_token: string, id: string) => ({
+    id,
+    name: "02-12 10h Minh Anh",
+    ownedByMe: true,
+  });
+
+  const res = await service.resolveLocalFolderToDriveLink(
+    "/Users/mac/Library/CloudStorage/GoogleDrive-me@studio.com/.shortcut-targets-by-id/shortcut_base_123/Tháng 12/02-12 10h Minh Anh",
+    "",
+    "root",
+    false,
+    {
+      finalFolderName: "02-12 10h Minh Anh",
+      jobFolderName: "02-12 10h Minh Anh",
+      currentUserEmail: "me@studio.com",
+      requireOwnerMatch: true,
+    }
+  );
+
+  assert.equal(res.isAccessible, true);
+  assert.equal(res.driveItemId, "dir_khach_x");
+  assert.equal(res.driveWebLink, "https://drive.google.com/drive/folders/dir_khach_x?usp=sharing");
+});
+
+test("Drive Resolver: macOS .shortcut-targets-by-id skips target folder's own name and resolves trailing-space emoji leaf in Tier 1", async () => {
+  const service = new DriveResolverService();
+  googleCredentialManager.getValidAccessToken = async () => "mock_token";
+
+  const localRoot =
+    "/Users/mac/Library/CloudStorage/GoogleDrive-ougvn.it2@gmail.com/.shortcut-targets-by-id/1wmPRksbQLAUMq5SnBi7TazBZ7ax5WuYI/Photoshop /File hoa\u0300n thie\u0323\u0302n/Vu\u031bo\u031bng";
+  const leafPath =
+    `${localRoot}/Tha\u0301ng 12/9-12/3-12 10h _hihihi_55 - 😊😊 /ma\u0300u chua\u0302\u0309n/3-12 10h _hihihi_55 - 😊😊 `;
+
+  // Real macOS shortcut layout: 1wmPRksbQLAUMq5SnBi7TazBZ7ax5WuYI IS "Photoshop " itself,
+  // so its direct child is "File hoàn thiện" (no nested "Photoshop " folder).
+  (service as any).queryDriveFiles = async (_token: string, q: string) => {
+    if (q.includes("mimeType != ")) return [{ id: "img_1", name: "DC_09712.jpg" }];
+    if (q.includes("'1wmPRksbQLAUMq5SnBi7TazBZ7ax5WuYI' in parents")) {
+      return [{ id: "id_file_ht", name: "File hoàn thiện", ownedByMe: true }];
+    }
+    if (q.includes("'id_file_ht' in parents")) {
+      return [{ id: "id_vuong", name: "Vương", ownedByMe: true }];
+    }
+    if (q.includes("'id_vuong' in parents")) {
+      return [{ id: "id_thang12", name: "Tháng 12", ownedByMe: true }];
+    }
+    if (q.includes("'id_thang12' in parents")) {
+      return [{ id: "id_9_12", name: "9-12", ownedByMe: true }];
+    }
+    if (q.includes("'id_9_12' in parents")) {
+      return [{ id: "id_job_hihihi", name: "3-12 10h _hihihi_55 - 😊😊 ", ownedByMe: true }];
+    }
+    if (q.includes("'id_job_hihihi' in parents")) {
+      return [{ id: "id_mau_chuan", name: "màu chuẩn", ownedByMe: true }];
+    }
+    if (q.includes("'id_mau_chuan' in parents")) {
+      return [{ id: "id_leaf_hihihi", name: "3-12 10h _hihihi_55 - 😊😊 ", ownedByMe: true }];
+    }
+    return [];
+  };
+  (service as any).getFolderById = async (_token: string, id: string) => ({
+    id,
+    name: "3-12 10h _hihihi_55 - 😊😊 ",
+    ownedByMe: true,
+  });
+
+  const res = await service.resolveLocalFolderToDriveLink(leafPath, localRoot, "root", false, {
+    finalFolderName: "3-12 10h _hihihi_55 - 😊😊 ",
+    jobFolderName: "3-12 10h _hihihi_55 - 😊😊 ",
+    customerName: "hihihi",
+    currentUserEmail: "ougvn.it2@gmail.com",
+    requireOwnerMatch: true,
+  });
+
+  assert.equal(res.isAccessible, true);
+  assert.equal(res.driveItemId, "id_leaf_hihihi");
+  assert.equal(res.driveWebLink, "https://drive.google.com/drive/folders/id_leaf_hihihi?usp=sharing");
+});
+
+test("Drive Resolver: preserves trailing space in buildNameQuery and resolves emoji trailing-space leaf via token contains & depth-2 wrapper", async () => {
+  const service = new DriveResolverService();
+  googleCredentialManager.getValidAccessToken = async () => "mock_token";
+
+  const seenQueries: string[] = [];
+  (service as any).queryDriveFiles = async (_token: string, q: string) => {
+    seenQueries.push(q);
+    if (q.includes("mimeType != ")) return [{ id: "img_1", name: "DC_09712.jpg" }];
+    // Simulate Drive returning 0 on exact/full-emoji contains, matching only on clean token contains
+    if (q.includes("name contains 'hihihi'") && q.includes("name contains '10h'")) {
+      return [
+        {
+          id: "id_job_wrapper",
+          name: "3-12 10h _hihihi_55 - 😊😊 ",
+          parents: ["id_9_12"],
+          ownedByMe: true,
+          modifiedTime: "2026-12-09T08:00:00Z",
+        },
+      ];
+    }
+    if (q.includes("'id_job_wrapper' in parents")) {
+      return [{ id: "id_mau_chuan_2", name: "màu chuẩn", parents: ["id_job_wrapper"], ownedByMe: true }];
+    }
+    if (q.includes("'id_mau_chuan_2' in parents")) {
+      return [
+        {
+          id: "id_leaf_depth2",
+          name: "3-12 10h _hihihi_55 - 😊😊 ",
+          parents: ["id_mau_chuan_2"],
+          ownedByMe: true,
+        },
+      ];
+    }
+    return [];
+  };
+  (service as any).getFolderById = async (_token: string, id: string) => ({
+    id,
+    name: "3-12 10h _hihihi_55 - 😊😊 ",
+    ownedByMe: true,
+  });
+
+  const tokenQuery = service.buildTokenContainsQuery("3-12 10h _hihihi_55 - 😊😊 ");
+  assert.ok(tokenQuery && tokenQuery.includes("name contains 'hihihi'"));
+  assert.ok(tokenQuery && !tokenQuery.includes("😊"));
+
+  const res = await service.resolveLocalFolderToDriveLink(
+    "/tmp/non-mount/3-12 10h _hihihi_55 - 😊😊 /màu chuẩn/3-12 10h _hihihi_55 - 😊😊 ",
+    "",
+    "root",
+    false,
+    {
+      finalFolderName: "3-12 10h _hihihi_55 - 😊😊 ",
+      jobFolderName: "3-12 10h _hihihi_55 - 😊😊 ",
+      customerName: "hihihi",
+      currentUserEmail: "ougvn.it2@gmail.com",
+      requireOwnerMatch: true,
+    }
+  );
+
+  assert.ok(
+    seenQueries.some((q) => q.includes("name = '3-12 10h _hihihi_55 - 😊😊 '")),
+    "Exact query must preserve trailing space before falling back"
+  );
+  assert.equal(res.isAccessible, true);
+  assert.equal(res.driveItemId, "id_leaf_depth2");
+});
+
+test("Drive Resolver Tier 0: verified driveItemIdHint resolves instantly and enforces owner/root/raw/trashed checks", async () => {
+  const service = new DriveResolverService();
+  googleCredentialManager.getValidAccessToken = async () => "mock_token";
+
+  const folders: Record<string, any> = {
+    root_vuong: { id: "root_vuong", name: "Vương", parents: ["root"], ownedByMe: true },
+    dir_leaf_ok: {
+      id: "dir_leaf_ok",
+      name: "3-12 10h _hihihi_55 - 😊😊 ",
+      mimeType: "application/vnd.google-apps.folder",
+      trashed: false,
+      parents: ["root_vuong"],
+      ownedByMe: true,
+    },
+    dir_other_owner: {
+      id: "dir_other_owner",
+      name: "3-12 10h _hihihi_55 - 😊😊 ",
+      mimeType: "application/vnd.google-apps.folder",
+      trashed: false,
+      parents: ["root_vuong"],
+      ownedByMe: false,
+      owners: [{ emailAddress: "other@studio.com", me: false }],
+    },
+    dir_raw: {
+      id: "dir_raw",
+      name: "Ảnh gốc",
+      mimeType: "application/vnd.google-apps.folder",
+      trashed: false,
+      parents: ["root_vuong"],
+      ownedByMe: true,
+    },
+    dir_outside_root: {
+      id: "dir_outside_root",
+      name: "3-12 10h _hihihi_55 - 😊😊 ",
+      mimeType: "application/vnd.google-apps.folder",
+      trashed: false,
+      parents: ["root"],
+      ownedByMe: true,
+    },
+  };
+
+  (service as any).getFolderById = async (_token: string, id: string) => folders[id] || null;
+  (service as any).queryDriveFiles = async (_token: string, q: string) => {
+    if (q.includes("mimeType != ")) return [{ id: "img_1", name: "DC_09712.jpg" }];
+    return [];
+  };
+
+  const ok = await service.resolveLocalFolderToDriveLink(
+    "/local/3-12 10h _hihihi_55 - 😊😊 ",
+    "",
+    "root_vuong",
+    false,
+    {
+      finalFolderName: "3-12 10h _hihihi_55 - 😊😊 ",
+      currentUserEmail: "ougvn.it2@gmail.com",
+      requireOwnerMatch: true,
+      driveItemIdHint: "dir_leaf_ok",
+    }
+  );
+  assert.equal(ok.isAccessible, true);
+  assert.equal(ok.driveItemId, "dir_leaf_ok");
+
+  for (const badId of ["dir_other_owner", "dir_raw", "dir_outside_root"]) {
+    const rejected = await service.resolveLocalFolderToDriveLink(
+      "/local/3-12 10h _hihihi_55 - 😊😊 ",
+      "",
+      "root_vuong",
+      false,
+      {
+        finalFolderName: "3-12 10h _hihihi_55 - 😊😊 ",
+        currentUserEmail: "ougvn.it2@gmail.com",
+        requireOwnerMatch: true,
+        driveItemIdHint: badId,
+      }
+    );
+    assert.equal(rejected.isAccessible, false, `Tier 0 must reject ${badId}`);
+    assert.equal(rejected.driveWebLink, "");
+  }
+});

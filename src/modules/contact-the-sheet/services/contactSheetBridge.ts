@@ -358,7 +358,8 @@ export async function handleContactSheetBridgeRequest(
           activeProfile,
           allSheetRows,
           isSandbox,
-          (msg) => report(68, 100, msg)
+          (msg) => report(68, 100, msg),
+          true
         );
 
         report(86, 100, trText("Đang lập kế hoạch cập nhật bảng tính...", "Planning spreadsheet updates..."));

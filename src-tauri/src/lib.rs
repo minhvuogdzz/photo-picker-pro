@@ -145,6 +145,7 @@ pub fn run() {
             commands::sheet_auth::get_google_active_account,
             commands::sheet_auth::clear_google_active_account,
             commands::sheet_fs::scan_folder_topology,
+            commands::sheet_fs::read_drive_item_id_hint,
             commands::photo_counter::scan_month_photos,
             commands::scanner::expand_batch_customer_folders,
             commands::preview::list_folder_photos,

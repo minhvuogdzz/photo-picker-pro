@@ -8,6 +8,7 @@ export interface FolderTopologyEntry {
   raw_image_count: number;
   subfolder_names: string[];
   representative_extensions: string[];
+  drive_item_id_hint?: string;
 }
 
 export interface ResolvedFinalFolder {
@@ -18,6 +19,7 @@ export interface ResolvedFinalFolder {
   status: "READY" | "NEEDS_REVIEW" | "NO_FINISHED_IMAGES";
   reason?: string;
   competingCandidates?: string[];
+  driveItemIdHint?: string;
 }
 
 export class FinalFolderResolver {
@@ -73,6 +75,7 @@ export class FinalFolderResolver {
         depth: best.depth,
         imageCount: best.finished_image_count,
         status: "READY",
+        driveItemIdHint: best.drive_item_id_hint,
       };
     }
 
@@ -91,6 +94,7 @@ export class FinalFolderResolver {
         depth: best.depth,
         imageCount: best.finished_image_count,
         status: "READY",
+        driveItemIdHint: best.drive_item_id_hint,
       };
     }
 
@@ -106,6 +110,7 @@ export class FinalFolderResolver {
         `Found ${deepestAtMax.length} subfolders containing finished images at the same depth`
       ),
       competingCandidates: deepestAtMax.map((c) => c.folder_path),
+      driveItemIdHint: deepestAtMax[0].drive_item_id_hint,
     };
   }
 }
