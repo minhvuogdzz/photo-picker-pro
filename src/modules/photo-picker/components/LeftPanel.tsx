@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { useAppStore } from "@/core/stores/useAppStore";
+import { isQueuePickerMode, useAppStore } from "@/core/stores/useAppStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
 import { useSettingsStore } from "@/core/stores/useSettingsStore";
 import { useTranslation } from "@/core/lib/i18n";
@@ -26,6 +26,9 @@ import {
   User,
   Loader2,
   Eye,
+  Layers,
+  CheckCheck,
+  Pencil,
 } from "lucide-react";
 import { getFolderName } from "@/core/lib/utils";
 import { batchFolderService } from "../services/batchFolderService";
@@ -33,6 +36,7 @@ import { autoFindService } from "../services/autoFindService";
 import { FolderPreviewModal } from "./FolderPreviewModal";
 import { FoundPhotosPreviewModal } from "./FoundPhotosPreviewModal";
 import { analyzeCodeInputLines } from "../utils/codeLineHighlighter";
+import { summarizeBulkQueue } from "../features/bulk/bulkQueue";
 
 interface LeftPanelProps {
   readonly width?: number;
@@ -51,6 +55,11 @@ export function LeftPanel({
   const selectedInputFolders = useAppStore((s) => s.selectedInputFolders);
   const addInputFolder = useAppStore((s) => s.addInputFolder);
   const pickerMode = useAppStore((s) => s.pickerMode);
+  const isQueueMode = isQueuePickerMode(pickerMode);
+  const bulkReadyItems = useAppStore((s) => s.bulkReadyItems);
+  const bulkScanCompleted = useAppStore((s) => s.bulkScanCompleted);
+  const setBulkScanCompleted = useAppStore((s) => s.setBulkScanCompleted);
+  const isBulkRunning = useAppStore((s) => s.bulkRun !== null);
   const setPickerMode = useAppStore((s) => s.setPickerMode);
   const batchCustomerFolders = useAppStore((s) => s.batchCustomerFolders);
   const selectSingleInputFolder = useAppStore((s) => s.selectSingleInputFolder);
@@ -112,7 +121,8 @@ export function LeftPanel({
     const st = useAppStore.getState();
     const currentActive = st.selectedInputFolders[0] || st.inputFolders[0];
     selectSingleInputFolder(folder);
-    if (st.autoFindEnabled) {
+    // A queued (green dot) customer already has its codes: never let Auto Find overwrite them.
+    if (st.autoFindEnabled && !(st.pickerMode === "bulk" && st.bulkReadyItems[folder])) {
       if (
         currentActive !== folder ||
         autoFindService.getActiveTargetFolder() !== folder ||
@@ -133,8 +143,8 @@ export function LeftPanel({
     const handleDropPaths = async (paths: string[]) => {
       setIsDragging(false);
       if (paths && paths.length > 0) {
-        if (pickerMode === "multi" || paths.length > 1) {
-          if (pickerMode !== "multi") {
+        if (isQueuePickerMode(pickerMode) || paths.length > 1) {
+          if (!isQueuePickerMode(pickerMode)) {
             setPickerMode("multi");
           }
           // Turn off Auto Find by default when dropping/adding folders into multi-customer mode
@@ -210,7 +220,7 @@ export function LeftPanel({
 
   const handleAddFolder = async () => {
     try {
-      const isMultiAllowed = pickerMode === "multi";
+      const isMultiAllowed = isQueuePickerMode(pickerMode);
       const selected = await open({
         directory: true,
         multiple: isMultiAllowed,
@@ -221,8 +231,8 @@ export function LeftPanel({
 
       if (selected) {
         const folders = Array.isArray(selected) ? selected : [selected];
-        if (pickerMode === "multi" || folders.length > 1) {
-          if (pickerMode !== "multi") {
+        if (isQueuePickerMode(pickerMode) || folders.length > 1) {
+          if (!isQueuePickerMode(pickerMode)) {
             setPickerMode("multi");
           }
           // Turn off Auto Find by default when adding folders into multi-customer mode
@@ -268,6 +278,21 @@ export function LeftPanel({
       return norm.includes(normQ) || f.toLowerCase().includes(q);
     });
   }, [inputFolders, searchQuery]);
+
+  const bulkSummary = useMemo(
+    () => summarizeBulkQueue(inputFolders, bulkReadyItems),
+    [inputFolders, bulkReadyItems]
+  );
+
+  // Keep the active customer in view when the queue moves on by itself (after "Đưa vào hàng đợi").
+  const activeQueueFolder = selectedInputFolders[0];
+  useEffect(() => {
+    if (!isQueueMode || !activeQueueFolder) return;
+    const raf = requestAnimationFrame(() => {
+      document.getElementById("active-customer-queue-item")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isQueueMode, activeQueueFolder]);
 
   const isFavorite = (folder: string) => favoriteFolders.includes(folder);
 
@@ -347,6 +372,14 @@ export function LeftPanel({
                 {inputFolders.length}
               </span>
             )}
+            {pickerMode === "bulk" && bulkSummary.readyCount > 0 && (
+              <span
+                className="absolute -bottom-1 -right-1 min-w-3.5 h-3.5 px-0.5 bg-success text-[10px] font-semibold text-white rounded-full flex items-center justify-center"
+                title={tr(`${bulkSummary.readyCount} khách sẵn sàng lọc`, `${bulkSummary.readyCount} customers ready`)}
+              >
+                {bulkSummary.readyCount}
+              </span>
+            )}
           </div>
           
           <div className="w-5 h-px bg-border/40"></div>
@@ -388,24 +421,40 @@ export function LeftPanel({
       {/* SECTION 1: Input Folders & Batch Customer Queue */}
       <div
         className={`flex flex-col flex-shrink-0 transition-all duration-300 bg-card border border-border shadow-sm rounded-2xl overflow-hidden ${
-          pickerMode === "multi" ? "max-h-[50%]" : "max-h-[35%]"
+          isQueueMode ? "max-h-[50%]" : "max-h-[35%]"
         }`}
       >
         {/* Header */}
         <div className="h-10 px-3 flex justify-between items-center border-b border-border">
           <span className="flex items-center gap-2 text-sm font-semibold text-foreground tracking-tight">
             <FolderOpen size={14} strokeWidth={1.75} className="text-primary shrink-0" />
-            <span>{pickerMode === "multi" ? tr("Hàng đợi khách", "Customer Queue") : t("input_folders")}</span>
+            <span>{isQueueMode ? tr("Hàng đợi khách", "Customer Queue") : t("input_folders")}</span>
             <span className="px-1.5 py-0.5 rounded-full bg-secondary text-[11px] font-medium text-muted-foreground tabular-nums">
               {inputFolders.length}
             </span>
           </span>
 
           <div className="flex items-center gap-1">
-            {pickerMode === "multi" && inputFolders.length > 0 && (
+            {isQueueMode && inputFolders.length > 0 && (
               <button
                 type="button"
-                onClick={clearInputFolders}
+                disabled={isBulkRunning}
+                onClick={() => {
+                  const readyCount = inputFolders.filter((f) => bulkReadyItems[f]).length;
+                  if (
+                    pickerMode === "bulk" &&
+                    readyCount > 0 &&
+                    !confirm(
+                      tr(
+                        `Xoá hàng đợi sẽ bỏ luôn ${readyCount} khách đã quét xong. Tiếp tục?`,
+                        `Clearing the queue also drops ${readyCount} customers already scanned. Continue?`
+                      )
+                    )
+                  ) {
+                    return;
+                  }
+                  clearInputFolders();
+                }}
                 className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
                 title={tr("Xoá tất cả khách khỏi hàng đợi", "Clear all customers from queue")} aria-label={tr("Xoá tất cả khách khỏi hàng đợi", "Clear all customers from queue")}
               >
@@ -417,7 +466,7 @@ export function LeftPanel({
               type="button"
               onClick={handleAddFolder}
               className="btn-macos w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer"
-              title={pickerMode === "multi" ? tr("Thêm thư mục Tháng, Ngày hoặc Khách", "Add Month, Day, or Customer folder") : t("add_folder")} aria-label={pickerMode === "multi" ? tr("Thêm thư mục Tháng, Ngày hoặc Khách", "Add Month, Day, or Customer folder") : t("add_folder")}
+              title={isQueueMode ? tr("Thêm thư mục Tháng, Ngày hoặc Khách", "Add Month, Day, or Customer folder") : t("add_folder")} aria-label={isQueueMode ? tr("Thêm thư mục Tháng, Ngày hoặc Khách", "Add Month, Day, or Customer folder") : t("add_folder")}
             >
               <FolderPlus size={14} strokeWidth={1.75} />
             </button>
@@ -435,36 +484,61 @@ export function LeftPanel({
 
         {/* Mode Switcher: Lọc 1 khách vs Lọc nhiều khách */}
         <div className="px-2.5 py-2 border-b border-border">
-          <div className="macos-segmented p-0.5 rounded-[9px] grid grid-cols-2 gap-0.5">
-            <button
-              type="button"
-              onClick={() => setPickerMode("single")}
-              className={`h-7 rounded-[6.5px] text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                pickerMode === "single"
-                  ? "macos-segment-active"
-                  : "text-foreground/75 hover:text-foreground font-medium"
-              }`}
-            >
-              <User size={12} strokeWidth={1.75} />
-              <span>{tr("Lọc 1 khách", "Single")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPickerMode("multi")}
-              className={`h-7 px-1 rounded-[6.5px] text-xs flex items-center justify-center gap-1.5 transition-all select-none cursor-pointer ${
-                pickerMode === "multi"
-                  ? "macos-segment-active"
-                  : "text-foreground/75 hover:text-foreground font-medium"
-              }`}
-              title={tr("Lọc nhiều khách cùng lúc", "Batch filter multiple customers")}
-            >
-              <Users size={12} strokeWidth={1.75} />
-              <span>{tr("Lọc nhiều khách", "Batch Queue")}</span>
-            </button>
+          <div
+            role="radiogroup"
+            aria-label={tr("Chế độ lọc", "Filter mode")}
+            className="@container macos-segmented p-0.5 rounded-[9px] grid grid-cols-3 gap-0.5"
+          >
+            {(
+              [
+                {
+                  mode: "single" as const,
+                  icon: User,
+                  label: tr("1 khách", "Single"),
+                  title: tr("Lọc 1 khách", "Filter one customer"),
+                },
+                {
+                  mode: "multi" as const,
+                  icon: Users,
+                  label: tr("Nhiều khách", "Queue"),
+                  title: tr(
+                    "Lọc nhiều khách: hàng đợi, lọc xong khách nào chép khách đó",
+                    "Customer queue: copy each customer as soon as it is checked"
+                  ),
+                },
+                {
+                  mode: "bulk" as const,
+                  icon: Layers,
+                  label: tr("Hàng loạt", "Bulk"),
+                  title: tr(
+                    "Lọc hàng loạt: quét và kiểm tra từng khách, đưa vào hàng đợi, rồi lọc tất cả một lần. Ảnh vẫn nằm riêng thư mục từng khách.",
+                    "Bulk filter: scan and check each customer, queue it, then copy everyone at once. Photos still go to each customer's own folder."
+                  ),
+                },
+              ]
+            ).map(({ mode, icon: Icon, label, title }) => (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={pickerMode === mode}
+                disabled={isBulkRunning}
+                onClick={() => setPickerMode(mode)}
+                className={`h-7 px-0.5 rounded-[6.5px] text-[11.5px] flex items-center justify-center gap-[3px] transition-all select-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 min-w-0 ${
+                  pickerMode === mode
+                    ? "macos-segment-active"
+                    : "text-foreground/75 hover:text-foreground font-medium"
+                }`}
+                title={title}
+              >
+                <Icon size={12} strokeWidth={1.75} className="shrink-0 hidden @[250px]:block" />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
           </div>
 
           {/* Search Input in Multi Mode */}
-          {pickerMode === "multi" && inputFolders.length > 0 && (
+          {isQueueMode && inputFolders.length > 0 && (
             <div className="relative mt-2">
               <Search
                 size={12}
@@ -516,7 +590,7 @@ export function LeftPanel({
               <FolderPlus size={18} strokeWidth={1.75} className="text-muted-foreground/70 mb-2" />
               <p className="text-xs text-muted-foreground">{t("no_folders_added")}</p>
               <p className="text-[11px] mt-1 text-muted-foreground/80 max-w-[200px] leading-relaxed">
-                {pickerMode === "multi"
+                {isQueueMode
                   ? tr("Kéo thả thư mục Tháng, Ngày hoặc nhiều thư mục khách vào đây", "Drag & drop Month, Day, or customer folders here")
                   : tr("Bấm nút thêm ở góc trên hoặc kéo thả thư mục vào đây", "Click Add above or drag & drop a folder here")}
               </p>
@@ -565,6 +639,8 @@ export function LeftPanel({
               const isSelected = selectedInputFolders.includes(folder);
               const folderName = getFolderName(folder);
               const batchMeta = batchCustomerFolders.find((b) => b.folder_path === folder);
+              const readyItem = pickerMode === "bulk" ? bulkReadyItems[folder] : undefined;
+              const hadRunErrors = (readyItem?.lastRunErrorCount ?? 0) > 0;
 
               return (
                 <div
@@ -573,8 +649,11 @@ export function LeftPanel({
                   data-customer-folder={folder}
                   data-folder-name={folderName}
                   data-active-customer={isSelected ? "true" : "false"}
+                  data-bulk-ready={readyItem ? "true" : undefined}
                   onClick={() => handleSelectCustomer(folder)}
                   className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border transition-colors cursor-pointer group select-none ${
+                    isBulkRunning ? "pointer-events-none" : ""
+                  } ${
                     isSelected
                       ? "bg-primary/10 border-primary/40"
                       : "bg-foreground/[0.02] border-border/50 hover:border-border-strong hover:bg-foreground/[0.05]"
@@ -591,6 +670,25 @@ export function LeftPanel({
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5">
+                      {pickerMode === "bulk" && (
+                        <span
+                          role="img"
+                          aria-label={
+                            readyItem
+                              ? hadRunErrors
+                                ? tr("Lần lọc trước bị lỗi", "Last run had errors")
+                                : tr("Đã quét xong, sẵn sàng lọc", "Scanned, ready to filter")
+                              : tr("Chưa quét", "Not scanned yet")
+                          }
+                          className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
+                            readyItem
+                              ? hadRunErrors
+                                ? "bg-destructive"
+                                : "bg-success shadow-[0_0_0_2px_rgba(52,199,89,0.18)]"
+                              : "border border-foreground/30"
+                          }`}
+                        />
+                      )}
                       <span
                         className={`truncate text-xs font-medium ${
                           isSelected ? "text-primary" : "text-foreground/90"
@@ -601,9 +699,24 @@ export function LeftPanel({
                       </span>
                     </div>
 
-                    {batchMeta?.day_name && (
-                      <span className="text-[11px] text-muted-foreground font-mono">
-                        {batchMeta.day_name}
+                    {(batchMeta?.day_name || readyItem) && (
+                      <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground min-w-0">
+                        {batchMeta?.day_name && <span className="font-mono truncate">{batchMeta.day_name}</span>}
+                        {readyItem && (
+                          <span className="tabular-nums whitespace-nowrap">
+                            {tr(`${readyItem.fileCount} file`, `${readyItem.fileCount} files`)}
+                            {readyItem.missingCount > 0 && (
+                              <span className="text-warning">
+                                {tr(` · thiếu ${readyItem.missingCount} mã`, ` · ${readyItem.missingCount} missing`)}
+                              </span>
+                            )}
+                            {hadRunErrors && (
+                              <span className="text-destructive">
+                                {tr(` · ${readyItem.lastRunErrorCount} lỗi`, ` · ${readyItem.lastRunErrorCount} errors`)}
+                              </span>
+                            )}
+                          </span>
+                        )}
                       </span>
                     )}
                   </div>
@@ -667,6 +780,55 @@ export function LeftPanel({
             </>
           )}
         </div>
+
+        {/* Lọc hàng loạt: ready count + "Hoàn tất quét" at the foot of the queue */}
+        {pickerMode === "bulk" && inputFolders.length > 0 && (
+          <div id="bulk-queue-footer" className="shrink-0 border-t border-border px-2.5 py-2 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
+                <span className="truncate">
+                  {tr(
+                    `Sẵn sàng ${bulkSummary.readyCount}/${bulkSummary.queueCount} khách`,
+                    `Ready ${bulkSummary.readyCount}/${bulkSummary.queueCount} customers`
+                  )}
+                </span>
+              </span>
+              {bulkSummary.fileCount > 0 && (
+                <span className="whitespace-nowrap">
+                  {tr(`${bulkSummary.fileCount} file`, `${bulkSummary.fileCount} files`)}
+                </span>
+              )}
+            </div>
+            {bulkScanCompleted ? (
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => setBulkScanCompleted(false)}
+                className="btn-macos h-8 w-full rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                title={tr("Mở lại để quét thêm hoặc sửa khách", "Reopen scanning to add or fix customers")}
+              >
+                <Pencil size={13} strokeWidth={1.75} />
+                {tr("Quét tiếp", "Keep scanning")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={bulkSummary.readyCount === 0}
+                onClick={() => setBulkScanCompleted(true)}
+                className="btn-primary h-8 w-full rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                title={
+                  bulkSummary.readyCount === 0
+                    ? tr("Đưa ít nhất 1 khách vào hàng đợi trước", "Queue at least one customer first")
+                    : tr("Chốt danh sách để mở nút Lọc tất cả", "Lock the list and enable Filter all")
+                }
+              >
+                <CheckCheck size={13} strokeWidth={1.75} />
+                {tr("Hoàn tất quét", "Finish scanning")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* SECTION 2: Found Files */}

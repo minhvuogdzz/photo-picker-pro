@@ -2,6 +2,20 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.3.0] - 2026-12-10
+
+**Photo Picker Pro: Lọc hàng loạt — quét từng khách, lọc tất cả một lần**
+
+- **Chế độ "Hàng loạt" mới:** Vẫn tự quét và kiểm tra mã từng khách; quét xong bấm **Đưa vào hàng đợi** (⌘⇧↩) để khách hiện chấm xanh. App tự chuyển sang khách chưa quét kế tiếp, xoá trắng ô mã, và hỏi lại khi còn mã sai hoặc trùng tên thư mục.
+- **Hoàn tất quét → Lọc tất cả:** Chốt danh sách rồi chép ảnh mọi khách chấm xanh trong một lượt Rust duy nhất (song song trên SSD, tuần tự trên HDD), mỗi khách vào thư mục riêng; file trùng đích giữa hai khách cùng tên được bỏ qua, không ghi đè.
+- **Tiến trình hai dòng & báo cáo theo khách:** "Đã lọc X/Y file" và "A/B thư mục khách", kèm tốc độ, thời gian còn lại và nút Dừng. Báo cáo cuối liệt kê file đã chép, bỏ qua, lỗi, mã sai và trạng thái Google Sheet; khách xong vào thùng rác, khách lỗi ở lại hàng đợi với chấm đỏ.
+- **Giữ hàng đợi khi tắt app** và dùng lại kết quả quét gần đây khi quay lại khách cũ.
+- **Sửa lỗi cập nhật nhầm dòng Google Sheet:** Đổi khách luôn bỏ dòng Sheet của khách trước (áp dụng cho cả chế độ 1 khách và Nhiều khách).
+
+*(EN Highlights: New Bulk filter mode in Photo Picker Pro. Scan and check each customer, add them to the queue (green dot), press Finish scanning, then Filter all copies every ready customer in one Rust pass with two-line file/folder progress, Stop support and a per-customer report including Google Sheet status. The queue survives restarts, recent scans are cached, and switching customers no longer carries over the previous customer's Sheet row.)*
+
+---
+
 ## [v4.2.5] - 2026-12-09
 
 **Contact the Sheet: Sửa triệt để lỗi một số thư mục khách bị thiếu link Google Drive khi quét**

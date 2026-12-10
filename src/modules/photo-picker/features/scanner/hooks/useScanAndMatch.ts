@@ -41,6 +41,32 @@ export function buildScanRequest(state: ScanRequestState) {
   return { folders, options, signature: buildScanSignature(folders, options) };
 }
 
+/**
+ * Recent scans by signature (folders + options). Going back to a customer scanned a moment ago (common in
+ * the queue modes: fix a code, re-check a queued customer) re-matches instantly instead of walking the
+ * folder again. Stale entries are harmless: a scan with missing codes refreshes from disk below.
+ */
+const SCAN_CACHE_LIMIT = 8;
+const scanCache = new Map<string, PhotoFile[]>();
+
+export function rememberScan(signature: string, files: PhotoFile[]): void {
+  scanCache.delete(signature);
+  scanCache.set(signature, files);
+  while (scanCache.size > SCAN_CACHE_LIMIT) {
+    const oldest = scanCache.keys().next().value;
+    if (oldest === undefined) break;
+    scanCache.delete(oldest);
+  }
+}
+
+export function recallScan(signature: string): PhotoFile[] | null {
+  const files = scanCache.get(signature);
+  if (!files) return null;
+  scanCache.delete(signature);
+  scanCache.set(signature, files);
+  return files;
+}
+
 export function useScanAndMatch() {
   const setScannedFiles = useAppStore((s) => s.setScannedFiles);
   const setLastScanSignature = useAppStore((s) => s.setLastScanSignature);
@@ -63,6 +89,15 @@ export function useScanAndMatch() {
 
     try {
       setCopyResult(null);
+
+      // Lọc hàng loạt: re-scanning a queued customer means its codes are being changed, so it leaves the
+      // ready list (green dot off) until "Đưa vào hàng đợi" is pressed again.
+      {
+        const st = useAppStore.getState();
+        if (st.pickerMode === "bulk" && effectiveFolders.length === 1 && st.bulkReadyItems[effectiveFolders[0]]) {
+          st.removeBulkItem(effectiveFolders[0]);
+        }
+      }
 
       // 1. Always parse the live rawCodeInput immediately so editing a code and clicking "Quét file"
       // never suffers from debounce lag or stale closure state.
@@ -88,8 +123,17 @@ export function useScanAndMatch() {
       const regexPattern = currentState.regexPattern;
 
       let filesToMatch: PhotoFile[] = currentState.scannedFiles;
-      const canReuseCachedScan =
+      let canReuseCachedScan =
         currentState.lastScanSignature === currentSignature && filesToMatch.length > 0;
+      if (!canReuseCachedScan) {
+        const recalled = recallScan(currentSignature);
+        if (recalled && recalled.length > 0) {
+          filesToMatch = recalled;
+          setScannedFiles(recalled);
+          setLastScanSignature(currentSignature);
+          canReuseCachedScan = true;
+        }
+      }
 
       // 2. If this folder + scanOptions was not scanned yet, scan it now.
       // If it was already scanned (e.g. user edited a code in the box and clicked "Quét file"),
@@ -115,6 +159,7 @@ export function useScanAndMatch() {
         filesToMatch = [...scanResult.files];
         setScannedFiles(filesToMatch);
         setLastScanSignature(currentSignature);
+        rememberScan(currentSignature, filesToMatch);
       }
 
       // Re-check live rawCodeInput in case the user edited codes while the folder was scanning
@@ -178,6 +223,7 @@ export function useScanAndMatch() {
             filesToMatch = [...refreshedScan.files];
             setScannedFiles(filesToMatch);
             setLastScanSignature(currentSignature);
+            rememberScan(currentSignature, filesToMatch);
             result = await invoke<MatchResult>("match_photos", {
               codes: activeCodes,
               files: filesToMatch,

@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use super::types::{
     CopyOptions, CopyResult, DuplicatePolicy, FileOperation, FolderStructure,
-    MatchStatus, MatchedPhoto, ProgressEvent,
+    MatchStatus, MatchedPhoto, PhotoFile, ProgressEvent,
 };
 
 /// Fast file copy that attempts macOS APFS copy-on-write (`clonefile`) first
@@ -322,23 +323,10 @@ pub async fn copy_files(
         let mut seen_dests: HashSet<PathBuf> = HashSet::new();
 
         for matched in &matches {
-            if matched.status == MatchStatus::Missing || matched.status == MatchStatus::InputDuplicate {
+            let files_to_copy = files_for_match(matched, &options.duplicate_policy);
+            if files_to_copy.is_empty() {
                 continue;
             }
-
-            let files_to_copy = match options.duplicate_policy {
-                DuplicatePolicy::CopyFirst => {
-                    matched.photo.as_ref().map(|p| vec![p.clone()]).unwrap_or_default()
-                }
-                DuplicatePolicy::CopyAll => matched.all_matches.clone(),
-                DuplicatePolicy::RenameAutomatically => matched.all_matches.clone(),
-                DuplicatePolicy::Skip => {
-                    if matched.status == MatchStatus::Duplicate {
-                        continue;
-                    }
-                    matched.photo.as_ref().map(|p| vec![p.clone()]).unwrap_or_default()
-                }
-            };
 
             for (idx, file) in files_to_copy.iter().enumerate() {
                 let dest = compute_destination(
@@ -407,25 +395,7 @@ pub async fn copy_files(
             if dest.exists() {
                 skipped_count.fetch_add(1, Ordering::Relaxed);
             } else {
-                let result = match options.operation {
-                    FileOperation::Copy => fast_copy_file(src, dest),
-                    FileOperation::Move => fs::rename(src, dest).or_else(|_| {
-                        fast_copy_file(src, dest).and_then(|_| fs::remove_file(src))
-                    }),
-                    FileOperation::HardLink => fs::hard_link(src, dest),
-                    FileOperation::SymbolicLink => {
-                        #[cfg(unix)]
-                        {
-                            std::os::unix::fs::symlink(src, dest)
-                        }
-                        #[cfg(windows)]
-                        {
-                            std::os::windows::fs::symlink_file(src, dest)
-                        }
-                    }
-                };
-
-                match result {
+                match apply_file_operation(src, dest, &options.operation) {
                     Ok(()) => {
                         success_count.fetch_add(1, Ordering::Relaxed);
                     }
@@ -524,6 +494,294 @@ pub async fn copy_files(
     })
     .await
     .map_err(|e| format!("Copy task failed: {}", e))?
+}
+
+/// Files to copy for one matched code under the duplicate policy. Missing codes and repeated
+/// input lines return nothing.
+fn files_for_match(matched: &MatchedPhoto, policy: &DuplicatePolicy) -> Vec<PhotoFile> {
+    if matched.status == MatchStatus::Missing || matched.status == MatchStatus::InputDuplicate {
+        return Vec::new();
+    }
+    match policy {
+        DuplicatePolicy::CopyFirst => matched.photo.iter().cloned().collect(),
+        DuplicatePolicy::CopyAll | DuplicatePolicy::RenameAutomatically => matched.all_matches.clone(),
+        DuplicatePolicy::Skip => {
+            if matched.status == MatchStatus::Duplicate {
+                Vec::new()
+            } else {
+                matched.photo.iter().cloned().collect()
+            }
+        }
+    }
+}
+
+/// Copies, moves or links one file to `dest`.
+fn apply_file_operation(src: &str, dest: &Path, operation: &FileOperation) -> std::io::Result<()> {
+    match operation {
+        FileOperation::Copy => fast_copy_file(src, dest),
+        FileOperation::Move => fs::rename(src, dest)
+            .or_else(|_| fast_copy_file(src, dest).and_then(|_| fs::remove_file(src))),
+        FileOperation::HardLink => fs::hard_link(src, dest),
+        FileOperation::SymbolicLink => {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(src, dest)
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(src, dest)
+            }
+        }
+    }
+}
+
+/// One customer folder in a bulk filter run, with the matches picked for it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BulkCopyGroup {
+    pub folder_path: String,
+    pub matches: Vec<MatchedPhoto>,
+}
+
+/// Outcome of one customer folder in a bulk filter run.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BulkCopyGroupResult {
+    pub folder_path: String,
+    /// Files this customer should produce (including ones skipped before copying).
+    pub total: usize,
+    /// Files handled so far; lower than `total` when the run was cancelled.
+    pub processed: usize,
+    pub success_count: usize,
+    pub error_count: usize,
+    pub skipped_count: usize,
+    pub errors: Vec<String>,
+}
+
+/// Result of a bulk filter run, one entry per customer in the order they were sent.
+#[derive(Debug, Clone, Serialize)]
+pub struct BulkCopyResult {
+    pub groups: Vec<BulkCopyGroupResult>,
+    pub cancelled: bool,
+    pub elapsed_ms: u64,
+}
+
+/// Progress of a bulk filter run, counted in files and in customer folders.
+#[derive(Debug, Clone, Serialize)]
+pub struct BulkCopyProgress {
+    pub files_done: usize,
+    pub files_total: usize,
+    pub folders_done: usize,
+    pub folders_total: usize,
+    pub current_folder: Option<String>,
+    pub files_per_second: Option<f64>,
+    pub eta_seconds: Option<f64>,
+}
+
+/// Keeps a failing folder from flooding the report with thousands of identical errors.
+const BULK_MAX_ERRORS_PER_GROUP: usize = 50;
+
+/// Copies the matches of many customer folders in one pass.
+///
+/// Every file of every customer goes into one work list, so small customers no longer copy one by one,
+/// and the volumes are probed once. Each customer keeps its own counters, so the caller learns which
+/// customers finished, which had errors, and which a cancel left unfinished. A file that another
+/// customer in the same run already writes to the same destination (two customer folders with the
+/// same name in "Folder" output mode) is counted as skipped for the later customer instead of overwriting.
+pub(crate) fn run_bulk_copy<F>(
+    groups: &[BulkCopyGroup],
+    options: &CopyOptions,
+    cancelled: &AtomicBool,
+    on_progress: F,
+) -> Result<BulkCopyResult, String>
+where
+    F: Fn(BulkCopyProgress) + Sync,
+{
+    let start = Instant::now();
+    if options.output_mode == super::types::OutputMode::Folder && !options.output_folder.is_empty() {
+        fs::create_dir_all(&options.output_folder)
+            .map_err(|e| format!("Failed to create output folder: {}", e))?;
+    }
+
+    let folders_total = groups.len();
+    let mut tasks: Vec<(String, PathBuf)> = Vec::new();
+    let mut task_group: Vec<usize> = Vec::new();
+    let mut pre_skipped = vec![0usize; folders_total];
+    let mut dest_owner: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+
+    for (gi, group) in groups.iter().enumerate() {
+        let mut group_options = options.clone();
+        group_options.input_folders = vec![group.folder_path.clone()];
+        for matched in &group.matches {
+            let files = files_for_match(matched, &options.duplicate_policy);
+            let has_several = files.len() > 1;
+            for (idx, file) in files.iter().enumerate() {
+                let dest = compute_destination(&file.full_path, &file.filename, &group_options, idx, has_several)?;
+                match dest_owner.get(&dest) {
+                    Some(&owner) if owner == gi => {}
+                    Some(_) => pre_skipped[gi] += 1,
+                    None => {
+                        dest_owner.insert(dest.clone(), gi);
+                        tasks.push((file.full_path.clone(), dest));
+                        task_group.push(gi);
+                    }
+                }
+            }
+        }
+    }
+
+    let folder_names: Vec<String> = groups
+        .iter()
+        .map(|g| {
+            Path::new(&g.folder_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| g.folder_path.clone())
+        })
+        .collect();
+
+    let mut group_task_counts = vec![0usize; folders_total];
+    for &gi in &task_group {
+        group_task_counts[gi] += 1;
+    }
+    let remaining: Vec<AtomicUsize> = group_task_counts.iter().map(|&n| AtomicUsize::new(n)).collect();
+    let success: Vec<AtomicUsize> = (0..folders_total).map(|_| AtomicUsize::new(0)).collect();
+    let failed: Vec<AtomicUsize> = (0..folders_total).map(|_| AtomicUsize::new(0)).collect();
+    let skipped: Vec<AtomicUsize> = pre_skipped.iter().map(|&n| AtomicUsize::new(n)).collect();
+    let errors: Vec<Mutex<Vec<String>>> = (0..folders_total).map(|_| Mutex::new(Vec::new())).collect();
+
+    let files_total = tasks.len();
+    let folders_done = AtomicUsize::new(group_task_counts.iter().filter(|&&n| n == 0).count());
+    let files_done = AtomicUsize::new(0);
+
+    let emit = |current: Option<usize>| {
+        let done = files_done.load(Ordering::SeqCst);
+        let elapsed = start.elapsed().as_secs_f64().max(0.001);
+        let speed = done as f64 / elapsed;
+        on_progress(BulkCopyProgress {
+            files_done: done,
+            files_total,
+            folders_done: folders_done.load(Ordering::SeqCst),
+            folders_total,
+            current_folder: current.map(|gi| folder_names[gi].clone()),
+            files_per_second: if done > 0 { Some(speed) } else { None },
+            eta_seconds: if done > 0 && speed > 0.0 {
+                Some(files_total.saturating_sub(done) as f64 / speed)
+            } else {
+                None
+            },
+        });
+    };
+
+    emit(task_group.first().copied());
+
+    if files_total > 0 {
+        let unique_parents = create_destination_dirs(&mut tasks)?;
+        let emit_interval = std::cmp::max(1, files_total / 250);
+
+        let process = |&i: &usize| {
+            if cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            let (src, dest) = &tasks[i];
+            let gi = task_group[i];
+            if dest.exists() {
+                skipped[gi].fetch_add(1, Ordering::Relaxed);
+            } else {
+                match apply_file_operation(src, dest, &options.operation) {
+                    Ok(()) => {
+                        success[gi].fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        failed[gi].fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut errs) = errors[gi].lock() {
+                            if errs.len() < BULK_MAX_ERRORS_PER_GROUP {
+                                errs.push(format!("{} -> {}: {}", src, dest.display(), e));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let group_finished = remaining[gi].fetch_sub(1, Ordering::SeqCst) == 1;
+            if group_finished {
+                folders_done.fetch_add(1, Ordering::SeqCst);
+            }
+            let done = files_done.fetch_add(1, Ordering::SeqCst) + 1;
+            if group_finished || done % emit_interval == 0 || done == files_total {
+                emit(Some(gi));
+            }
+        };
+
+        // Same concurrency rule as `copy_files`: a spinning disk on either side copies one file at a
+        // time, customer by customer in folder order; SSD / network volumes copy 4 files at once.
+        let source_dirs: HashSet<PathBuf> = tasks
+            .iter()
+            .filter_map(|(src, _)| Path::new(src).parent().map(|p| p.to_path_buf()))
+            .collect();
+        let storage_kinds = detect_storage_kinds(
+            source_dirs
+                .iter()
+                .map(|p| p.as_path())
+                .chain(unique_parents.iter().map(|p| p.as_path())),
+        );
+        let parallelism = copy_parallelism(&storage_kinds);
+
+        let mut order: Vec<usize> = (0..files_total).collect();
+        if parallelism <= 1 {
+            order.sort_by(|&a, &b| task_group[a].cmp(&task_group[b]).then_with(|| tasks[a].0.cmp(&tasks[b].0)));
+            order.iter().for_each(process);
+        } else if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(parallelism).build() {
+            pool.install(|| order.par_iter().for_each(process));
+        } else {
+            order.iter().for_each(process);
+        }
+    }
+
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    let results = groups
+        .iter()
+        .enumerate()
+        .map(|(gi, group)| {
+            let left = remaining[gi].load(Ordering::SeqCst);
+            let total = group_task_counts[gi] + pre_skipped[gi];
+            BulkCopyGroupResult {
+                folder_path: group.folder_path.clone(),
+                total,
+                processed: total - left,
+                success_count: success[gi].load(Ordering::SeqCst),
+                error_count: failed[gi].load(Ordering::SeqCst),
+                skipped_count: skipped[gi].load(Ordering::SeqCst),
+                errors: errors[gi].lock().map(|e| e.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    emit(None);
+
+    Ok(BulkCopyResult {
+        groups: results,
+        cancelled: was_cancelled,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+/// Copies the matches of many customer folders in one run, emitting `bulk-copy-progress`.
+/// Uses the same cancel flag as `copy_files`, so `cancel_copy` stops it.
+#[tauri::command]
+pub async fn copy_files_bulk(
+    app: AppHandle,
+    groups: Vec<BulkCopyGroup>,
+    options: CopyOptions,
+    cancelled: tauri::State<'_, Arc<AtomicBool>>,
+) -> Result<BulkCopyResult, String> {
+    cancelled.store(false, Ordering::SeqCst);
+    let cancelled_flag = cancelled.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        run_bulk_copy(&groups, &options, &cancelled_flag, |progress| {
+            let _ = app.emit("bulk-copy-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("Bulk copy task failed: {}", e))?
 }
 
 /// Computes the destination path for a file based on copy options.
@@ -629,6 +887,162 @@ pub async fn cancel_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dh_bulk_{}_{}",
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn photo_in(folder: &Path, name: &str) -> PhotoFile {
+        let full = folder.join(name);
+        fs::write(&full, name.as_bytes()).unwrap();
+        PhotoFile {
+            full_path: full.to_string_lossy().to_string(),
+            filename: name.to_string(),
+            extension: "CR3".to_string(),
+            folder: folder.to_string_lossy().to_string(),
+            size: name.len() as u64,
+            normalized_number: name.chars().filter(|c| c.is_ascii_digit()).collect(),
+        }
+    }
+
+    fn found(photo: PhotoFile) -> MatchedPhoto {
+        MatchedPhoto {
+            code: photo.normalized_number.clone(),
+            photo: Some(photo.clone()),
+            status: MatchStatus::Found,
+            all_matches: Vec::new(),
+        }
+    }
+
+    fn bulk_options(output: &Path) -> CopyOptions {
+        CopyOptions {
+            operation: FileOperation::Copy,
+            output_mode: super::super::types::OutputMode::Folder,
+            output_folder: output.to_string_lossy().to_string(),
+            duplicate_policy: DuplicatePolicy::CopyFirst,
+            folder_structure: FolderStructure::Flat,
+            prefix: None,
+            suffix: None,
+            input_folders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_bulk_copy_puts_each_customer_in_its_own_folder() {
+        let root = unique_temp_dir("own_folder");
+        let a = root.join("src").join("22-11 8h Linh");
+        let b = root.join("src").join("22-11 10h Trang");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let out = root.join("out");
+
+        let missing = MatchedPhoto {
+            code: "9999".to_string(),
+            photo: None,
+            status: MatchStatus::Missing,
+            all_matches: Vec::new(),
+        };
+        let groups = vec![
+            BulkCopyGroup {
+                folder_path: a.to_string_lossy().to_string(),
+                matches: vec![found(photo_in(&a, "IMG_0001.CR3")), found(photo_in(&a, "IMG_0002.CR3")), missing],
+            },
+            BulkCopyGroup {
+                folder_path: b.to_string_lossy().to_string(),
+                matches: vec![found(photo_in(&b, "IMG_0001.CR3"))],
+            },
+        ];
+
+        let events = Mutex::new(Vec::new());
+        let flag = AtomicBool::new(false);
+        let result = run_bulk_copy(&groups, &bulk_options(&out), &flag, |p| events.lock().unwrap().push(p)).unwrap();
+
+        assert!(!result.cancelled);
+        assert!(out.join("22-11 8h Linh").join("IMG_0001.CR3").is_file());
+        assert!(out.join("22-11 8h Linh").join("IMG_0002.CR3").is_file());
+        assert!(out.join("22-11 10h Trang").join("IMG_0001.CR3").is_file());
+        assert_eq!(result.groups[0].success_count, 2);
+        assert_eq!(result.groups[0].total, 2);
+        assert_eq!(result.groups[0].processed, 2);
+        assert_eq!(result.groups[1].success_count, 1);
+
+        let events = events.into_inner().unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.files_done, 3);
+        assert_eq!(last.files_total, 3);
+        assert_eq!(last.folders_done, 2);
+        assert_eq!(last.folders_total, 2);
+
+        // A second run finds every file in place and skips them instead of copying again.
+        let again = run_bulk_copy(&groups, &bulk_options(&out), &flag, |_| {}).unwrap();
+        assert_eq!(again.groups[0].skipped_count, 2);
+        assert_eq!(again.groups[0].success_count, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_bulk_copy_same_folder_name_does_not_overwrite() {
+        let root = unique_temp_dir("same_name");
+        let a = root.join("Ngay 1").join("Linh");
+        let b = root.join("Ngay 2").join("Linh");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let out = root.join("out");
+        let groups = vec![
+            BulkCopyGroup {
+                folder_path: a.to_string_lossy().to_string(),
+                matches: vec![found(photo_in(&a, "IMG_0001.CR3"))],
+            },
+            BulkCopyGroup {
+                folder_path: b.to_string_lossy().to_string(),
+                matches: vec![found(photo_in(&b, "IMG_0001.CR3")), found(photo_in(&b, "IMG_0005.CR3"))],
+            },
+        ];
+        let flag = AtomicBool::new(false);
+        let result = run_bulk_copy(&groups, &bulk_options(&out), &flag, |_| {}).unwrap();
+
+        assert_eq!(result.groups[0].success_count, 1);
+        assert_eq!(result.groups[1].success_count, 1);
+        assert_eq!(result.groups[1].skipped_count, 1);
+        assert_eq!(result.groups[1].total, 2);
+        assert_eq!(result.groups[1].processed, 2);
+        // The first customer's file was kept.
+        assert_eq!(fs::read(out.join("Linh").join("IMG_0001.CR3")).unwrap(), b"IMG_0001.CR3");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_bulk_copy_cancelled_before_start_leaves_customers_unfinished() {
+        let root = unique_temp_dir("cancel");
+        let a = root.join("src").join("Vy");
+        fs::create_dir_all(&a).unwrap();
+        let groups = vec![
+            BulkCopyGroup {
+                folder_path: a.to_string_lossy().to_string(),
+                matches: vec![found(photo_in(&a, "IMG_0001.CR3"))],
+            },
+            BulkCopyGroup { folder_path: root.join("src").join("Empty").to_string_lossy().to_string(), matches: Vec::new() },
+        ];
+        let flag = AtomicBool::new(true);
+        let result = run_bulk_copy(&groups, &bulk_options(&root.join("out")), &flag, |_| {}).unwrap();
+        assert!(result.cancelled);
+        assert_eq!(result.groups[0].processed, 0);
+        assert_eq!(result.groups[0].total, 1);
+        // A customer with nothing to copy counts as finished.
+        assert_eq!(result.groups[1].processed, result.groups[1].total);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn test_copy_parallelism_by_storage_kind() {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { useSettingsStore } from "@/core/stores/useSettingsStore";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -23,6 +23,8 @@ import { useExport } from "@/modules/photo-picker/features/export/hooks/useExpor
 import { sheetFilterAutomationService } from "@/modules/contact-the-sheet/services/sheetFilterAutomationService";
 import { MiniTrashBin } from "./MiniTrashBin";
 import { CollapsibleSection } from "./CollapsibleSection";
+import { BulkQueueActions, BULK_ENQUEUE_SHORTCUT_EVENT } from "./BulkQueueActions";
+import { cancelBulkFilter, runBulkFilter } from "../features/bulk/bulkFilterService";
 
 interface RightPanelProps {
   readonly width?: number;
@@ -43,6 +45,15 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
   const isAutoFinding = useAppStore((s) => s.isAutoFinding);
   const autoFindStatus = useAppStore((s) => s.autoFindStatus);
   const sheetUpdateStatus = useAppStore((s) => s.sheetUpdateStatus);
+  const pickerMode = useAppStore((s) => s.pickerMode);
+  const bulkScanCompleted = useAppStore((s) => s.bulkScanCompleted);
+  const activeIsReady = useAppStore((s) => {
+    const active = s.selectedInputFolders[0];
+    return Boolean(active && s.bulkReadyItems[active]);
+  });
+  const bulkReadyCount = useAppStore(
+    (s) => s.inputFolders.reduce((n, f) => (s.bulkReadyItems[f] ? n + 1 : n), 0)
+  );
   const { t, tr, lang } = useTranslation();
   
   const settings = useSettingsStore((s) => s.settings);
@@ -81,7 +92,8 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
   };
 
   const handleCancel = () => {
-    if (phase === "scanning") handleCancelScan();
+    if (useAppStore.getState().bulkRun) void cancelBulkFilter();
+    else if (phase === "scanning") handleCancelScan();
     else if (phase === "copying") handleCancelCopy();
   };
 
@@ -160,12 +172,37 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
   };
 
   const isActive = phase === "scanning" || phase === "copying";
-  const canScan = selectedInputFolders.length > 0 && !isActive && !isAutoFinding;
-  const canCopy =
-    matchResult &&
-    matchResult.found_count > 0 &&
-    (outputMode === "SameAsOriginal" || outputFolder) &&
-    !isActive;
+  const isBulk = pickerMode === "bulk";
+  // Lọc hàng loạt: scanning is locked once "Hoàn tất quét" is pressed; "Lọc" only opens after it.
+  const canScan =
+    selectedInputFolders.length > 0 && !isActive && !isAutoFinding && !(isBulk && bulkScanCompleted);
+  const bulkCanEnqueue =
+    isBulk && !bulkScanCompleted && !activeIsReady && Boolean(matchResult && matchResult.found_count > 0);
+  const hasOutput = outputMode === "SameAsOriginal" || Boolean(outputFolder);
+  const canCopy = isBulk
+    ? bulkScanCompleted && bulkReadyCount > 0 && hasOutput && !isActive
+    : Boolean(matchResult && matchResult.found_count > 0 && hasOutput && !isActive);
+
+  // ⌘↩ / Ctrl+Enter scans; in Lọc hàng loạt ⌘⇧↩ queues the checked customer.
+  const canScanRef = useRef(canScan);
+  canScanRef.current = canScan;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.altKey || e.repeat) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (e.shiftKey) {
+        if (useAppStore.getState().pickerMode !== "bulk") return;
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent(BULK_ENQUEUE_SHORTCUT_EVENT));
+        return;
+      }
+      if (!canScanRef.current) return;
+      e.preventDefault();
+      void handleScanAndMatch();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleScanAndMatch]);
 
   const errorCount = missingCodes.length + duplicateCodes.length;
   const outputSummary =
@@ -446,6 +483,7 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
 
         {/* Action Buttons */}
         <div className="flex flex-col gap-2 mt-auto pt-1">
+          {pickerMode === "bulk" && !isActive && <BulkQueueActions />}
           {isActive ? (
             <button
               type="button"
@@ -461,7 +499,8 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
                 type="button"
                 onClick={handleScanAndMatch}
                 disabled={!canScan}
-                className={`${canCopy ? "btn-secondary" : "btn-primary"} h-9 rounded-full text-sm flex justify-center items-center gap-1.5 transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
+                title={tr("Quét file (⌘↩)", "Scan & match (⌘↩)")}
+                className={`${canCopy || bulkCanEnqueue ? "btn-secondary" : "btn-primary"} h-9 rounded-full text-sm flex justify-center items-center gap-1.5 transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
                   autoFindStatus?.state === "success" && !matchResult
                     ? "ring-2 ring-primary/60 ring-offset-2 ring-offset-background"
                     : ""
@@ -482,12 +521,20 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
 
               <button
                 type="button"
-                onClick={() => handleCopy("Copy")}
+                onClick={() => (pickerMode === "bulk" ? void runBulkFilter() : handleCopy("Copy"))}
                 disabled={!canCopy}
+                title={
+                  pickerMode === "bulk" && !bulkScanCompleted
+                    ? tr(
+                        "Lọc hàng loạt: bấm Hoàn tất quét ở cuối Hàng đợi khách để mở nút này",
+                        "Bulk filter: press Finish scanning at the bottom of the customer queue to enable this"
+                      )
+                    : undefined
+                }
                 className={`${canCopy ? "btn-primary" : "btn-secondary"} h-9 rounded-full text-sm flex justify-center items-center gap-1.5 transition-all disabled:opacity-45 disabled:cursor-not-allowed`}
               >
                 <Copy size={14} strokeWidth={1.75} />
-                {t("copy")}
+                {pickerMode === "bulk" ? tr("Lọc tất cả", "Filter all") : t("copy")}
               </button>
             </div>
           )}

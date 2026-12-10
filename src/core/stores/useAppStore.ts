@@ -10,6 +10,24 @@ import type {
   PickerMode,
   CustomerFolderItem,
 } from "@/core/types";
+import type {
+  BulkReadyItem,
+  BulkReadyMap,
+  BulkReport,
+  BulkReportRow,
+  BulkRunState,
+} from "../../modules/photo-picker/features/bulk/bulkQueue.ts";
+import {
+  BULK_SESSION_STORAGE_KEY,
+  folderBaseName,
+  parseBulkSession,
+  serializeBulkSession,
+} from "../../modules/photo-picker/features/bulk/bulkQueue.ts";
+
+/** Lọc nhiều khách and Lọc hàng loạt both work from a customer queue. */
+export function isQueuePickerMode(mode: PickerMode): boolean {
+  return mode === "multi" || mode === "bulk";
+}
 
 interface AppState {
   // Navigation
@@ -149,6 +167,27 @@ interface AppState {
   readonly sheetUpdateStatus: SheetUpdateStatus | null;
   setSheetUpdateStatus: (status: SheetUpdateStatus | null) => void;
 
+  // Lọc hàng loạt (bulk filter): customers scanned one by one, copied together
+  /** Customers put into the bulk queue (green dot), by folder path. */
+  readonly bulkReadyItems: BulkReadyMap;
+  /** "Hoàn tất quét" pressed: scanning is locked and "Lọc tất cả" is available. */
+  readonly bulkScanCompleted: boolean;
+  /** Folder whose stored codes are shown in the editor, so switching to another customer clears them. */
+  readonly bulkEditorSource: string | null;
+  readonly bulkRun: BulkRunState | null;
+  readonly bulkReport: BulkReport | null;
+  enqueueBulkItem: (item: BulkReadyItem) => void;
+  removeBulkItem: (folder: string) => void;
+  setBulkScanCompleted: (val: boolean) => void;
+  setBulkRun: (run: BulkRunState | null) => void;
+  setBulkReport: (report: BulkReport | null) => void;
+  updateBulkReportRow: (folderPath: string, patch: Partial<BulkReportRow>) => void;
+  /** Applies a finished bulk run: done customers leave the queue for the trash, failed ones stay marked. */
+  finishBulkRun: (outcome: {
+    completed: readonly { folderPath: string; copyCount: number }[];
+    failed: Readonly<Record<string, number>>;
+  }) => void;
+
   // Donate modal
   readonly isDonateModalOpen: boolean;
   setIsDonateModalOpen: (open: boolean) => void;
@@ -217,11 +256,42 @@ const loadStoredDontAsk = (): boolean => {
 const loadStoredPickerMode = (): PickerMode => {
   try {
     const val = localStorage.getItem("mvd_picker_mode");
-    return val === "multi" ? "multi" : "single";
+    return val === "multi" || val === "bulk" ? val : "single";
   } catch {
     return "single";
   }
 };
+
+const EMPTY_BULK_READY: BulkReadyMap = {};
+
+/** Restores the Lọc hàng loạt queue saved before the app was closed. */
+const loadStoredBulkState = (mode: PickerMode) => {
+  const empty = {
+    inputFolders: [] as string[],
+    selectedInputFolders: [] as string[],
+    batchCustomerFolders: [] as CustomerFolderItem[],
+    bulkReadyItems: EMPTY_BULK_READY,
+    bulkScanCompleted: false,
+  };
+  if (mode !== "bulk") return empty;
+  try {
+    const session = parseBulkSession(localStorage.getItem(BULK_SESSION_STORAGE_KEY));
+    if (!session || session.folders.length === 0) return empty;
+    const paths = session.folders.map((f) => f.folder_path);
+    return {
+      inputFolders: paths,
+      selectedInputFolders: [paths[0]],
+      batchCustomerFolders: [...session.folders],
+      bulkReadyItems: session.ready,
+      bulkScanCompleted: session.scanCompleted,
+    };
+  } catch {
+    return empty;
+  }
+};
+
+const initialPickerMode = loadStoredPickerMode();
+const initialBulkState = loadStoredBulkState(initialPickerMode);
 
 const initialState = {
   activeTab: "home" as MainTab,
@@ -231,7 +301,7 @@ const initialState = {
   lastClickPos: null as { x: number; y: number } | null,
   activeDropZone: null as "input" | "sync" | null,
   syncFolders: [] as string[],
-  pickerMode: loadStoredPickerMode(),
+  pickerMode: initialPickerMode,
   autoFindEnabled: loadStoredAutoFind(),
   isAutoFinding: false,
   autoFindStatus: null as AutoFindProcessStatus | null,
@@ -242,9 +312,14 @@ const initialState = {
     folderName: string;
     startPos?: { x: number; y: number };
   } | null,
-  inputFolders: [] as string[],
-  selectedInputFolders: [] as string[],
-  batchCustomerFolders: [] as CustomerFolderItem[],
+  inputFolders: initialBulkState.inputFolders,
+  selectedInputFolders: initialBulkState.selectedInputFolders,
+  batchCustomerFolders: initialBulkState.batchCustomerFolders,
+  bulkReadyItems: initialBulkState.bulkReadyItems,
+  bulkScanCompleted: initialBulkState.bulkScanCompleted,
+  bulkEditorSource: null as string | null,
+  bulkRun: null as BulkRunState | null,
+  bulkReport: null as BulkReport | null,
   dontAskRemoveCompleted: loadStoredDontAsk(),
   completedCustomerPendingRemoval: null as { folderPath: string; folderName: string } | null,
   rawCodeInput: "",
@@ -309,14 +384,38 @@ export const useAppStore = create<AppState>((set) => ({
           batchCustomerFolders: keepItem ? [keepItem] : [],
         };
       }
-      if (mode === "multi") {
+      if (mode === "multi" || mode === "bulk") {
         try {
           localStorage.setItem("mvd_picker_auto_find", "false");
         } catch {}
+        // Customers queued in Lọc hàng loạt stay queued after a trip to another mode.
+        const missingReady =
+          mode === "bulk"
+            ? Object.values(state.bulkReadyItems).filter((it) => !state.inputFolders.includes(it.folderPath))
+            : [];
+        const restored =
+          missingReady.length > 0
+            ? {
+                inputFolders: [...state.inputFolders, ...missingReady.map((it) => it.folderPath)],
+                batchCustomerFolders: [
+                  ...state.batchCustomerFolders,
+                  ...missingReady.map((it) => ({
+                    folder_path: it.folderPath,
+                    folder_name: it.folderName,
+                    image_count: 0,
+                  })),
+                ],
+                selectedInputFolders:
+                  state.selectedInputFolders.length > 0
+                    ? state.selectedInputFolders
+                    : [state.inputFolders[0] ?? missingReady[0].folderPath],
+              }
+            : {};
         return {
           pickerMode: mode,
           autoFindEnabled: false,
           autoFindStatus: null,
+          ...restored,
         };
       }
       return { pickerMode: mode };
@@ -477,14 +576,39 @@ export const useAppStore = create<AppState>((set) => ({
       if (state.selectedInputFolders.length === 1 && state.selectedInputFolders[0] === folder) {
         return state;
       }
-      return {
+      const base = {
         selectedInputFolders: [folder],
         scannedFiles: [],
         lastScanSignature: null,
         matchResult: null,
         copyResult: null,
-        phase: "idle",
+        phase: "idle" as AppPhase,
+        // The remembered Sheet row belongs to the previous customer: keeping it would mark the wrong
+        // row "Đã lọc" when this customer is filtered. Sheet extraction / Auto Find set it again.
+        sheetFilterContext: null,
       };
+      if (state.pickerMode !== "bulk") return base;
+
+      const ready = state.bulkReadyItems[folder];
+      if (ready) {
+        // Show the queued customer exactly as it was checked: codes, matches and Sheet row.
+        return {
+          ...base,
+          rawCodeInput: ready.rawCodeInput,
+          parsedCodes: [],
+          matchResult: ready.matchResult,
+          sheetFilterContext: ready.sheetFilterContext,
+          phase: (ready.matchResult ? "matched" : "idle") as AppPhase,
+          bulkEditorSource: folder,
+          autoFindStatus: null,
+          codeLineFocusRequest: null,
+        };
+      }
+      if (state.bulkEditorSource) {
+        // The editor holds another queued customer's codes: start this customer blank.
+        return { ...base, rawCodeInput: "", parsedCodes: [], bulkEditorSource: null };
+      }
+      return base;
     }),
 
   removeInputFolder: (folder) =>
@@ -498,10 +622,20 @@ export const useAppStore = create<AppState>((set) => ({
       if (nextSelected.length === 0 && nextInputFolders.length > 0) {
         nextSelected = [nextInputFolders[0]];
       }
+      let bulkPatch = {};
+      if (state.bulkReadyItems[folder]) {
+        const { [folder]: _removed, ...rest } = state.bulkReadyItems;
+        bulkPatch = {
+          bulkReadyItems: rest,
+          bulkScanCompleted: state.bulkScanCompleted && Object.keys(rest).length > 0,
+        };
+      }
       return {
         inputFolders: nextInputFolders,
         batchCustomerFolders: nextBatchFolders,
         selectedInputFolders: nextSelected,
+        ...bulkPatch,
+        ...(wasSelected ? { bulkEditorSource: null } : {}),
         ...(wasSelected
           ? {
               scannedFiles: [],
@@ -532,6 +666,83 @@ export const useAppStore = create<AppState>((set) => ({
       autoFindStatus: null,
       sheetFilterContext: null,
       phase: "idle",
+      bulkReadyItems: EMPTY_BULK_READY,
+      bulkScanCompleted: false,
+      bulkEditorSource: null,
+    }),
+
+  enqueueBulkItem: (item) =>
+    set((state) => ({
+      bulkReadyItems: { ...state.bulkReadyItems, [item.folderPath]: item },
+      // The editor now shows codes that belong to this queued customer.
+      bulkEditorSource: item.folderPath,
+    })),
+
+  removeBulkItem: (folder) =>
+    set((state) => {
+      if (!state.bulkReadyItems[folder]) return state;
+      const { [folder]: _removed, ...rest } = state.bulkReadyItems;
+      return {
+        bulkReadyItems: rest,
+        bulkScanCompleted: state.bulkScanCompleted && Object.keys(rest).length > 0,
+      };
+    }),
+
+  setBulkScanCompleted: (val) => set({ bulkScanCompleted: val }),
+  setBulkRun: (run) => set({ bulkRun: run }),
+  setBulkReport: (report) => set({ bulkReport: report }),
+  updateBulkReportRow: (folderPath, patch) =>
+    set((state) => {
+      if (!state.bulkReport) return state;
+      return {
+        bulkReport: {
+          ...state.bulkReport,
+          rows: state.bulkReport.rows.map((r) => (r.folderPath === folderPath ? { ...r, ...patch } : r)),
+        },
+      };
+    }),
+
+  finishBulkRun: ({ completed, failed }) =>
+    set((state) => {
+      const done = new Set(completed.map((c) => c.folderPath));
+      const nextInputFolders = state.inputFolders.filter((f) => !done.has(f));
+      const nextReady: Record<string, BulkReadyItem> = {};
+      for (const [folder, item] of Object.entries(state.bulkReadyItems)) {
+        if (done.has(folder)) continue;
+        nextReady[folder] = folder in failed ? { ...item, lastRunErrorCount: failed[folder] } : item;
+      }
+      const completedAt = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+      const ejected: EjectedCustomerItem[] = completed.map((c, i) => ({
+        id: `eject_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 7)}`,
+        folderPath: c.folderPath,
+        folderName: folderBaseName(c.folderPath),
+        completedAt,
+        copyCount: c.copyCount,
+        dayName: state.batchCustomerFolders.find((b) => b.folder_path === c.folderPath)?.day_name ?? undefined,
+      }));
+      const firstFailed = nextInputFolders.find((f) => f in failed);
+      const nextActive = firstFailed ?? nextInputFolders[0];
+      return {
+        inputFolders: nextInputFolders,
+        batchCustomerFolders: state.batchCustomerFolders.filter((b) => !done.has(b.folder_path)),
+        selectedInputFolders: nextActive ? [nextActive] : [],
+        bulkReadyItems: nextReady,
+        bulkScanCompleted: state.bulkScanCompleted && Object.keys(nextReady).length > 0,
+        bulkEditorSource: null,
+        ejectedCustomers: [
+          ...ejected.reverse(),
+          ...state.ejectedCustomers.filter((e) => !done.has(e.folderPath)),
+        ],
+        scannedFiles: [],
+        lastScanSignature: null,
+        matchResult: null,
+        copyResult: null,
+        rawCodeInput: "",
+        parsedCodes: [],
+        sheetFilterContext: null,
+        autoFindStatus: null,
+        phase: "idle" as AppPhase,
+      };
     }),
 
   toggleInputFolderSelection: (folder) =>
@@ -594,3 +805,53 @@ export const useAppStore = create<AppState>((set) => ({
 
   resetAll: () => set(initialState),
 }));
+
+/**
+ * Saves the Lọc hàng loạt queue (customers, green dots, "Hoàn tất quét") shortly after it changes, so
+ * closing the app by mistake does not lose the scanning already done. Browser-only: skipped under node tests.
+ */
+function startBulkSessionPersistence(): void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const save = () => {
+    timer = null;
+    const s = useAppStore.getState();
+    if (s.pickerMode !== "bulk") return;
+    const folders: CustomerFolderItem[] = s.inputFolders.map(
+      (path) =>
+        s.batchCustomerFolders.find((b) => b.folder_path === path) ?? {
+          folder_path: path,
+          folder_name: folderBaseName(path),
+          image_count: 0,
+        }
+    );
+    const session = { folders, ready: s.bulkReadyItems, scanCompleted: s.bulkScanCompleted };
+    try {
+      localStorage.setItem(BULK_SESSION_STORAGE_KEY, serializeBulkSession(session));
+    } catch {
+      // Storage full: keep the queue and codes without the matches (rebuilt before copying).
+      try {
+        localStorage.setItem(BULK_SESSION_STORAGE_KEY, serializeBulkSession(session, 0));
+      } catch (err) {
+        console.warn("[BulkSession] Could not save the bulk queue:", err);
+      }
+    }
+  };
+  useAppStore.subscribe((state, prev) => {
+    if (state.pickerMode !== "bulk") return;
+    if (
+      state.pickerMode === prev.pickerMode &&
+      state.inputFolders === prev.inputFolders &&
+      state.batchCustomerFolders === prev.batchCustomerFolders &&
+      state.bulkReadyItems === prev.bulkReadyItems &&
+      state.bulkScanCompleted === prev.bulkScanCompleted
+    ) {
+      return;
+    }
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(save, 400);
+  });
+}
+
+if (typeof window !== "undefined") {
+  startBulkSessionPersistence();
+}

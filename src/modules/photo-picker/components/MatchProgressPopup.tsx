@@ -6,8 +6,10 @@ export function MatchProgressPopup() {
   const { tr, lang } = useTranslation();
   const phase = useAppStore((s) => s.phase);
   const progress = useAppStore((s) => s.progress);
+  const isBulkRun = useAppStore((s) => s.bulkRun !== null);
 
-  if (phase !== "copying") return null;
+  // Lọc hàng loạt shows its own two-line progress (BulkProgressPopup).
+  if (phase !== "copying" || isBulkRun) return null;
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="dlg-MatchProgressPopup-1" className="fixed inset-0 z-50 flex items-center justify-center bg-background/60 backdrop-blur-sm animate-fade-in">

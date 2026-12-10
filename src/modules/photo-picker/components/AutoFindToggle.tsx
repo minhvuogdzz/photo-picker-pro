@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Zap, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
-import { useAppStore } from "@/core/stores/useAppStore";
+import { isQueuePickerMode, useAppStore } from "@/core/stores/useAppStore";
 import { autoFindService } from "../services/autoFindService";
 import { useTranslation } from "@/core/lib/i18n";
 
@@ -19,8 +19,8 @@ export function AutoFindToggle() {
     message: string;
   } | null>(null);
 
-  // Auto Find is only available in multi-customer batch queue mode
-  if (pickerMode !== "multi") return null;
+  // Auto Find is only available in the customer queue modes (Lọc nhiều khách, Lọc hàng loạt)
+  if (!isQueuePickerMode(pickerMode)) return null;
 
   const handleToggle = async () => {
     const nextState = !autoFindEnabled;

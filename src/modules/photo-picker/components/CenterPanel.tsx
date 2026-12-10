@@ -1,4 +1,4 @@
-import { useAppStore } from "@/core/stores/useAppStore";
+import { isQueuePickerMode, useAppStore } from "@/core/stores/useAppStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -261,7 +261,7 @@ export function CenterPanel() {
   // (e.g. clicking another customer/checkbox, manually deleting the active customer so the queue jumps
   // to the next customer, restoring a customer from trash, or filtering via Check TT).
   useEffect(() => {
-    if (pickerMode !== "multi" || !autoFindEnabled) {
+    if (!isQueuePickerMode(pickerMode) || !autoFindEnabled) {
       autoFindService.resetActiveTarget();
       return;
     }
@@ -271,6 +271,11 @@ export function CenterPanel() {
       st.setAutoFindStatus(null);
       st.setRawCodeInput("");
       st.setParsedCodes([]);
+      return;
+    }
+    // Lọc hàng loạt: a queued (green dot) customer keeps the codes it was checked with.
+    if (pickerMode === "bulk" && useAppStore.getState().bulkReadyItems[activeCustomerFolder]) {
+      autoFindService.resetActiveTarget();
       return;
     }
     if (autoFindService.getActiveTargetFolder() !== activeCustomerFolder) {
@@ -600,8 +605,8 @@ export function CenterPanel() {
               <span>{tr("Truy xuất trang tính", "Sheet Extract")}</span>
             </button>
 
-            {/* Check TT Button: Only shown in multi-folder mode */}
-            {pickerMode === "multi" && (
+            {/* Check TT Button: only in the customer queue modes */}
+            {isQueuePickerMode(pickerMode) && (
               <button
                 type="button"
                 onClick={() => setIsCheckStatusModalOpen(true)}
@@ -831,7 +836,7 @@ export function CenterPanel() {
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 justify-end">
-              {pickerMode === "multi" && inputFolders.length > 1 && (
+              {isQueuePickerMode(pickerMode) && inputFolders.length > 1 && (
                 <button
                   type="button"
                   onClick={handleSkipAutoFind}

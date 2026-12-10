@@ -115,6 +115,7 @@ pub fn run() {
             commands::parser::parse_customer_codes,
             commands::matcher::match_photos,
             commands::copy::copy_files,
+            commands::copy::copy_files_bulk,
             commands::copy::cancel_copy,
             commands::logger::export_log,
             commands::logger::export_missing,

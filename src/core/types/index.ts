@@ -139,7 +139,8 @@ export type AppPhase = "idle" | "scanning" | "scanned" | "matching" | "matched" 
 export type MainTab = "home" | "settings" | "history" | "about";
 
 /** Mode for Photo Picker: Single customer vs Multi-customer batch queue */
-export type PickerMode = "single" | "multi";
+/** single = Lọc 1 khách, multi = Lọc nhiều khách (queue, one copy per customer), bulk = Lọc hàng loạt (scan each, copy all at once) */
+export type PickerMode = "single" | "multi" | "bulk";
 
 /** Item representing an expanded customer folder in multi-customer batch mode */
 export interface CustomerFolderItem {

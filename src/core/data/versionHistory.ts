@@ -18,11 +18,64 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.3.0",
+    date: "2026-12-10",
+    title: "Photo Picker Pro: Lọc hàng loạt — quét từng khách, lọc tất cả một lần",
+    titleEn: "Photo Picker Pro: Bulk filtering — scan each customer, filter them all at once",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Chế độ Lọc hàng loạt mới",
+        titleEn: "New Bulk filter mode",
+        type: "feature",
+        items: [
+          "Thêm chế độ thứ ba \"Hàng loạt\" bên cạnh \"1 khách\" và \"Nhiều khách\": vẫn tự quét và kiểm tra mã từng khách, xong bấm \"Đưa vào hàng đợi\" (⌘⇧↩) để khách hiện chấm xanh sẵn sàng lọc.",
+          "Đưa vào hàng đợi xong, app tự chuyển sang khách chưa quét kế tiếp và xoá trắng ô mã; hỏi lại nếu còn mã sai hoặc trùng tên thư mục với khách khác.",
+          "Bấm \"Hoàn tất quét\" để chốt danh sách, sau đó \"Lọc tất cả\" chép ảnh của mọi khách chấm xanh trong một lần, mỗi khách vào thư mục riêng.",
+          "Tiến trình hai dòng: số file đã lọc và số thư mục khách đã xong, kèm tốc độ và thời gian còn lại; có nút Dừng, khách chưa xong vẫn giữ chấm xanh.",
+          "Báo cáo cuối theo từng khách: file đã chép, bỏ qua, lỗi, mã sai và trạng thái Google Sheet. Khách xong vào thùng rác, khách lỗi ở lại hàng đợi với chấm đỏ để lọc lại.",
+          "Hàng đợi và các khách đã sẵn sàng được giữ lại khi tắt và mở lại ứng dụng.",
+        ],
+        itemsEn: [
+          "Adds a third \"Bulk\" mode next to \"Single\" and \"Queue\": you still scan and check each customer's codes yourself, then press \"Add to queue\" (⌘⇧↩) and the customer gets a green ready dot.",
+          "After queueing, the app jumps to the next unscanned customer with a clean code editor, and asks first if codes are missing or the folder name matches another customer.",
+          "Press \"Finish scanning\" to lock the list, then \"Filter all\" copies every green-dot customer in one go, each into its own folder.",
+          "Two-line progress shows files copied and customer folders finished, with speed and time left; Stop keeps unfinished customers' green dots.",
+          "A per-customer report lists copied, skipped, errors, missing codes and Google Sheet status. Finished customers move to the trash; failed ones stay queued with a red dot for a retry.",
+          "The queue and its ready customers survive closing and reopening the app.",
+        ],
+      },
+      {
+        title: "Nhanh và chính xác hơn",
+        titleEn: "Faster and more accurate",
+        type: "improvement",
+        items: [
+          "Toàn bộ khách được chép trong một lượt Rust duy nhất: song song trên SSD, tuần tự trên HDD; file trùng đích giữa hai khách cùng tên được bỏ qua, không ghi đè.",
+          "Quay lại khách vừa quét dùng lại kết quả quét đã lưu, không phải quét lại ổ cứng.",
+        ],
+        itemsEn: [
+          "All customers are copied in a single Rust pass: parallel on SSDs, sequential on HDDs; files that would collide between two same-named customers are skipped, never overwritten.",
+          "Returning to a recently scanned customer reuses the cached scan instead of reading the disk again.",
+        ],
+      },
+      {
+        title: "Không còn cập nhật nhầm dòng Google Sheet",
+        titleEn: "No more updating the wrong Google Sheet row",
+        type: "fix",
+        items: [
+          "Đổi sang khách khác giờ luôn bỏ dòng Sheet của khách trước, tránh đánh dấu \"Đã lọc\" nhầm dòng (áp dụng cho cả chế độ 1 khách và Nhiều khách).",
+        ],
+        itemsEn: [
+          "Switching customers now always drops the previous customer's Sheet row, so \"Đã lọc\" is never written to the wrong row (Single and Queue modes too).",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.2.5",
     date: "2026-12-09",
     title: "Contact the Sheet: Sửa triệt để lỗi thiếu link Google Drive khi quét hàng loạt",
     titleEn: "Contact the Sheet: Permanently fixed missing Google Drive links during batch scans",
-    isCurrent: true,
     sections: [
       {
         title: "Nhận diện chính xác tuyệt đối mọi thư mục khách trên Google Drive",
