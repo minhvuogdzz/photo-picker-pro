@@ -32,7 +32,7 @@ pub fn update_tray_language(app: AppHandle, language: String) -> Result<(), Stri
 }
 
 pub fn create_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let initial_lang = crate::commands::config::load_settings()
+    let initial_lang = crate::commands::config::load_settings_sync()
         .map(|s| s.language)
         .unwrap_or_else(|_| "vi".to_string());
     let menu = build_tray_menu(app, &initial_lang)?;

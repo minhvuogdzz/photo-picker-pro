@@ -113,22 +113,30 @@ describe("analyzeCodeInputLines", () => {
     assert.equal(result.missingLineCount, 1);
   });
 
-  it("flags short/invalid numeric lines (< 3 digits, e.g. '6') as Missing when matchResult is present", () => {
-    const rawCodeInput = ["1234", "6"].join("\n");
+  it("does NOT flag non-code numbers, headings, or labels (e.g. '1', '2', '6', 'concept 1', 'Máy 2') as Missing", () => {
+    const rawCodeInput = ["concept 1", "1", "BEAR0028", "BEAR9999", "2", "6", "Máy 2"].join("\n");
     const matchResult: MatchResult = {
-      total_codes: 1,
+      total_codes: 2,
       found_count: 1,
-      missing_count: 0,
+      missing_count: 1,
       duplicate_count: 0,
       matches: [
-        { code: "1234", status: "Found", photo: dummyPhoto, all_matches: [dummyPhoto] },
+        { code: "BEAR0028", status: "Found", photo: dummyPhoto, all_matches: [dummyPhoto] },
+        { code: "BEAR9999", status: "Missing", photo: null, all_matches: [] },
       ],
     };
 
     const result = analyzeCodeInputLines(rawCodeInput, matchResult);
-    assert.equal(result.lines[0].primaryStatus, "Found");
-    assert.equal(result.lines[1].primaryStatus, "Missing");
+    assert.equal(result.lines[0].primaryStatus, "Pending"); // "concept 1"
+    assert.equal(result.lines[1].primaryStatus, "Pending"); // "1"
+    assert.equal(result.lines[2].primaryStatus, "Found");   // "BEAR0028"
+    assert.equal(result.lines[3].primaryStatus, "Missing"); // "BEAR9999" (real photo code)
+    assert.equal(result.lines[4].primaryStatus, "Pending"); // "2"
+    assert.equal(result.lines[5].primaryStatus, "Pending"); // "6"
+    assert.equal(result.lines[6].primaryStatus, "Pending"); // "Máy 2"
     assert.equal(result.missingLineCount, 1);
+    assert.equal(result.errorLines.length, 1);
+    assert.equal(result.errorLines[0].lineNumber, 4);
   });
 
   it("clears error highlight immediately when user edits a missing line before re-match completes", () => {

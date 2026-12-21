@@ -3,7 +3,7 @@ import { useAuthStore } from "@/core/stores/useAuthStore";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { checkAppAccess } from "@/core/services/appEntitlementPolicy";
 import { AppLockGateScreen } from "@/core/components/AppLockGateScreen";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolder } from "@/core/services/folderDialogService";
 import { listen } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -135,13 +135,11 @@ export default function PhotoCounterApp() {
   // Handle open directory dialog
   const handleSelectFolder = async () => {
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
+      const selected = await pickFolder({
         title: tr("Chọn thư mục Tháng đã chia ngày", "Select Monthly Folder (organized by day)"),
       });
 
-      if (selected && typeof selected === "string") {
+      if (selected) {
         scanMonth(selected);
       }
     } catch (err) {

@@ -33,7 +33,7 @@ import type { PhotoFile } from "@/core/types";
 import { photoPreviewService } from "../services/photoPreviewService";
 import { getFolderName } from "@/core/lib/utils";
 import { useAppStore } from "@/core/stores/useAppStore";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolder } from "@/core/services/folderDialogService";
 import { useTranslation } from "@/core/lib/i18n";
 
 interface FolderPreviewModalProps {
@@ -779,13 +779,11 @@ export function FolderPreviewModal({
   // Browse destination folder for Export
   const handleBrowseExportDest = async () => {
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
+      const selected = await pickFolder({
         title: tr("Chọn thư mục xuất ảnh đã lọc", "Select export folder for rated photos"),
         defaultPath: folderPath || undefined,
       });
-      if (selected && typeof selected === "string") {
+      if (selected) {
         setExportDestFolder(selected);
       }
     } catch (e) {

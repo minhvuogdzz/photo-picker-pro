@@ -18,11 +18,58 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.3.1",
+    date: "2026-12-21",
+    title: "Photo Picker Pro: Quét tổng quan hàng loạt, chọn thư mục siêu mượt & chuẩn hoá nháy đỏ sai mã",
+    titleEn: "Photo Picker Pro: Bulk Overview Scan, instant non-blocking folder picker & accurate missing-code highlights",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Quét tổng quan trong Lọc hàng loạt",
+        titleEn: "Overview Scan in Bulk filter mode",
+        type: "feature",
+        items: [
+          "Thêm nút \"Quét tổng quan\" ngay gần nút \"Đưa vào hàng đợi\" ở cột phải khi dùng chế độ Lọc hàng loạt.",
+          "Khi bật Auto Find, bấm Quét tổng quan sẽ tự quét toàn bộ thư mục khách đang có và hiển thị khung tổng hợp số thư mục sẵn sàng vs số thư mục lỗi.",
+          "Bấm \"Bắt đầu kế hoạch\": toàn bộ thư mục không có file lỗi (không thiếu, không trùng mã) được đưa thẳng vào hàng đợi với chấm xanh sẵn sàng; các thư mục lỗi được đánh dấu và tự động nhảy vào kiểm tra để bạn đưa vào hàng đợi thủ công.",
+        ],
+        itemsEn: [
+          "Added an \"Overview scan\" button right next to \"Add to queue\" in the right panel when using Bulk filter mode.",
+          "With Auto Find enabled, Overview scan checks every unqueued customer folder and displays a summary of ready folders vs folders with errors.",
+          "Click \"Start plan\": every error-free folder (no missing or duplicate codes) is immediately added to the queue with a green ready dot, while error folders are flagged and opened automatically for manual review and queueing.",
+        ],
+      },
+      {
+        title: "Chọn thư mục đầu vào / đầu ra tức thì, không còn đơ lag",
+        titleEn: "Instant, freeze-free input & output folder selection",
+        type: "fix",
+        items: [
+          "Chuyển hộp thoại chọn thư mục sang cơ chế gốc bất đồng bộ (NSOpenPanel độc lập trên macOS, không khóa cửa sổ chính hay luồng nền), tự dọn bookmark thư mục cũ hỏng ở luồng nền và chống mở chồng nhiều hộp thoại.",
+          "Tối ưu quét thư mục con không gọi stat() từng file ảnh (siêu mượt trên Google Drive / ổ ngoài) và đưa tác vụ lưu cài đặt sang luồng nền.",
+        ],
+        itemsEn: [
+          "Switched directory picking to a non-blocking native picker (standalone async NSOpenPanel on macOS without locking the main window or worker threads), with background stale-bookmark cleanup and double-click deduplication.",
+          "Optimized subfolder expansion to use directory entry types without per-file stat() syscalls (much faster on Google Drive / external drives) and moved settings persistence off the main thread.",
+        ],
+      },
+      {
+        title: "Chuẩn hoá nháy đỏ Sai mã trong khung nhập",
+        titleEn: "Accurate Missing-code red highlights",
+        type: "fix",
+        items: [
+          "Chỉ báo đỏ \"Sai mã\" cho các mã file ảnh thực sự bị thiếu; không còn đánh dấu nhầm các dòng số thứ tự, ghi chú hoặc tiêu đề như \"1\", \"2\", \"concept 1\".",
+        ],
+        itemsEn: [
+          "Red \"Missing\" highlights now apply strictly to actual photo file codes; plain numbers, notes, and section headings like \"1\", \"2\", or \"concept 1\" are never flagged.",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.3.0",
     date: "2026-12-10",
     title: "Photo Picker Pro: Lọc hàng loạt — quét từng khách, lọc tất cả một lần",
     titleEn: "Photo Picker Pro: Bulk filtering — scan each customer, filter them all at once",
-    isCurrent: true,
     sections: [
       {
         title: "Chế độ Lọc hàng loạt mới",

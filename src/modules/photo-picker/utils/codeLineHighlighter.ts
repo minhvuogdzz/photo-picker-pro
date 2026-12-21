@@ -324,8 +324,9 @@ interface RawExtractedToken {
  *    BOTH lines (all occurrences of that duplicated code) highlight and pulse in Amber, and each
  *    line's badge points to the other line(s) it duplicates (e.g. Line 14 shows "Trùng mã (dòng 15)",
  *    Line 15 shows "Trùng mã (dòng 14)").
- * 3. Non-empty, non-command lines with invalid/short tokens (< 3 digits, e.g. "6") are also flagged
- *    as Missing ("Sai mã") once `matchResult` is present.
+ * 3. Non-code lines (plain labels, section numbers, headers such as "1", "2", "concept 1", "Dc"
+ *    that produce no parsed photo code tokens) are NEVER flagged as Missing ("Sai mã"); Missing
+ *    applies strictly to actual photo file codes.
  */
 export function analyzeCodeInputLines(
   rawCodeInput: string,
@@ -693,15 +694,9 @@ export function analyzeCodeInputLines(
     } else if (isCommand) {
       primaryStatus = "Command";
     } else if (tokens.length === 0) {
-      // Letters standing alone on a line without any digits (e.g. "Dc", "MG", "Máy 1" header without photo number)
-      // should NOT be flagged as Missing. Only lines containing digits (< 3 digits, e.g. "6" or "DC_05") are flagged.
-      const hasAnyDigits = /\d/.test(rawText);
-      if (matchResult && hasAnyDigits) {
-        primaryStatus = "Missing";
-        missingCountOnLine = 1;
-      } else {
-        primaryStatus = "Pending";
-      }
+      // Non-code text/numbers (e.g. "1", "2", "concept 1", "Máy 1", "Dc", notes) produce no photo
+      // code tokens in parser.rs and are NOT photo file codes, so they must never be flagged as Missing.
+      primaryStatus = "Pending";
     } else {
       for (const tk of tokens) {
         if (tk.status === "Missing") {

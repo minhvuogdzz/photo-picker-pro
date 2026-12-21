@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { useSettingsStore } from "@/core/stores/useSettingsStore";
-import { open } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
+import { pickFolder } from "@/core/services/folderDialogService";
 import {
   Copy,
   FolderOutput,
@@ -66,6 +65,7 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
   const [copiedDuplicates, setCopiedDuplicates] = useState(false);
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
+  const [isSelectingOutput, setIsSelectingOutput] = useState(false);
 
   // Set default output folder from settings on mount
   useEffect(() => {
@@ -75,19 +75,20 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
   }, [settings.default_output, outputFolder, setOutputFolder]);
 
   const handleSelectOutput = async () => {
+    if (isSelectingOutput) return;
+    setIsSelectingOutput(true);
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
-        title: "Select Output Folder",
+      const selected = await pickFolder({
+        title: tr("Chọn thư mục đầu ra", "Select Output Folder"),
       });
-      if (selected && typeof selected === "string") {
+      if (selected) {
         setOutputFolder(selected);
         updateSetting("default_output", selected);
-        await invoke("save_settings", { settings: { ...settings, default_output: selected } });
       }
     } catch (error) {
       console.error("Failed to open output folder dialog:", error);
+    } finally {
+      setIsSelectingOutput(false);
     }
   };
 
@@ -456,11 +457,16 @@ export function RightPanel({ width = 288 }: RightPanelProps = {}) {
             {outputMode === "Folder" ? (
               <button
                 type="button"
+                disabled={isSelectingOutput}
                 onClick={handleSelectOutput}
-                className="btn-macos w-full flex items-center gap-2 min-h-10 px-2.5 py-1.5 rounded-lg text-left"
+                className="btn-macos w-full flex items-center gap-2 min-h-10 px-2.5 py-1.5 rounded-lg text-left disabled:opacity-60"
                 title={outputFolder || t("select_output_folder")}
               >
-                <FolderOutput size={14} strokeWidth={1.75} className="text-primary shrink-0" />
+                {isSelectingOutput ? (
+                  <Loader2 size={14} className="text-primary animate-spin shrink-0" />
+                ) : (
+                  <FolderOutput size={14} strokeWidth={1.75} className="text-primary shrink-0" />
+                )}
                 <span className="flex-1 min-w-0 flex flex-col">
                   {outputFolder ? (
                     <>

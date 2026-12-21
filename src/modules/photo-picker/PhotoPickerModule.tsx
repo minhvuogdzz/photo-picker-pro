@@ -10,6 +10,7 @@ import { HistoryPage } from "./pages/HistoryPage";
 import { MatchProgressPopup } from "./components/MatchProgressPopup";
 import { BulkProgressPopup } from "./components/BulkProgressPopup";
 import { BulkReportModal } from "./components/BulkReportModal";
+import { BulkOverviewScanModal } from "./components/BulkOverviewScanModal";
 import { RemoveCompletedCustomerDialog } from "./components/RemoveCompletedCustomerDialog";
 import { CrumpledPaperTossAnimation } from "./components/CrumpledPaperTossAnimation";
 import { EjectedCustomersModal } from "./components/EjectedCustomersModal";
@@ -240,6 +241,7 @@ export function PhotoPickerModule() {
           <MatchProgressPopup />
           <BulkProgressPopup />
           <BulkReportModal />
+          <BulkOverviewScanModal />
 
           {/* Remove Completed Customer Dialog */}
           <RemoveCompletedCustomerDialog />

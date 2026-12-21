@@ -1,4 +1,4 @@
-import { useAppStore } from "@/core/stores/useAppStore";
+import { useAppStore, type SheetFilterContext } from "@/core/stores/useAppStore";
 import { useContactSheetStore } from "@/modules/contact-the-sheet/stores/useContactSheetStore";
 import { googleCredentialManager } from "@/modules/contact-the-sheet/services/googleCredentialBridge";
 import { sheetDiscoveryService } from "@/modules/contact-the-sheet/services/sheetDiscoveryService";
@@ -28,6 +28,36 @@ export interface AutoFindResult {
   tabTitle?: string;
   reason?: string;
 }
+
+export type AutoFindLookupErrorKind =
+  | "config_missing"
+  | "google_disconnected"
+  | "no_tabs"
+  | "sheet_fetch_error"
+  | "no_sheet_row"
+  | "no_codes_on_sheet";
+
+export type AutoFindLookupResult =
+  | {
+      readonly success: true;
+      readonly folderPath: string;
+      readonly folderName: string;
+      readonly customerName?: string;
+      readonly formattedCodes: string;
+      readonly codeCount: number;
+      readonly matchedRow: number;
+      readonly tabTitle: string;
+      readonly sheetFilterContext: SheetFilterContext;
+    }
+  | {
+      readonly success: false;
+      readonly folderPath: string;
+      readonly folderName: string;
+      readonly errorKind: AutoFindLookupErrorKind;
+      readonly matchedRow?: number;
+      readonly tabTitle?: string;
+      readonly reason: string;
+    };
 
 interface CachedTabEntry {
   rows: Array<{ row: number; values: Record<string, string> }>;
@@ -91,6 +121,11 @@ class AutoFindService {
 
   public getActiveTargetFolder(): string | null {
     return this.activeTargetFolder;
+  }
+
+  public setActiveTargetFolder(folderPath: string | null): void {
+    this.activeTargetFolder = folderPath;
+    this.currentRequestId++;
   }
 
   public resetActiveTarget(): void {
@@ -225,6 +260,424 @@ class AutoFindService {
     }
 
     throw lastError || new Error(trText(`Không tải được dữ liệu cho Tab "${tabTitle}"`, `Failed to load data for tab "${tabTitle}"`));
+  }
+
+  /**
+   * Pure headless Google Sheet lookup for a customer folder — does NOT mutate `useAppStore`.
+   * Reuses the in-memory tab/metadata caches and caps per-tab fresh refreshes via `refreshedTabs`
+   * so Overview Scan across dozens of customer folders makes minimal Google Sheets API calls.
+   */
+  public async lookupCodesForCustomer(
+    folderPath: string,
+    providedFolderName?: string,
+    options?: { forceFresh?: boolean; refreshedTabs?: Set<string> }
+  ): Promise<AutoFindLookupResult> {
+    const rawName = providedFolderName || getFolderName(folderPath) || folderPath;
+    if (!folderPath) {
+      return {
+        success: false,
+        folderPath: "",
+        folderName: "",
+        errorKind: "no_sheet_row",
+        reason: trText("Chưa chọn thư mục khách.", "No customer folder selected."),
+      };
+    }
+
+    if (options?.forceFresh) {
+      this.clearCache();
+    }
+
+    const { sheetFilterContext } = useAppStore.getState();
+    const { profiles, activeProfile } = useContactSheetStore.getState();
+    const profile =
+      activeProfile ||
+      (sheetFilterContext?.profileId
+        ? profiles.find((p) => p.id === sheetFilterContext.profileId)
+        : null) ||
+      profiles[0];
+
+    if (!profile || !profile.spreadsheetId) {
+      return {
+        success: false,
+        folderPath,
+        folderName: rawName,
+        errorKind: "config_missing",
+        reason: trText("Chưa cấu hình hồ sơ Google Sheet.", "Google Sheet profile not configured."),
+      };
+    }
+
+    const isMock = Boolean(profile.isMockSandbox || profile.spreadsheetId.startsWith("mock"));
+    if (!isMock && !googleCredentialManager.isConnected()) {
+      return {
+        success: false,
+        folderPath,
+        folderName: rawName,
+        errorKind: "google_disconnected",
+        reason: trText("Tài khoản Google chưa được kết nối.", "Google account is not connected."),
+      };
+    }
+
+    try {
+      const remoteTabs = await this.getSpreadsheetTabs(profile.spreadsheetId, isMock);
+
+      const savedExtractTabs = parseSavedTabs(localStorage.getItem("mvd_extract_selected_tabs"));
+      const savedCheckTabs = parseSavedTabs(localStorage.getItem("mvd_check_selected_tabs"));
+      const savedLegacyTabs = parseSavedTabs(localStorage.getItem(`mvd_checked_sheet_tabs_${profile.id}`));
+      const savedTabs = savedExtractTabs || savedCheckTabs || savedLegacyTabs;
+
+      const configuredTabs = Object.keys(profile.tabConfigurations || {});
+      const activeTab = profile.selectedTabTitle || "";
+
+      const availableTabs = Array.from(
+        new Set([
+          ...remoteTabs,
+          ...(activeTab ? [activeTab] : []),
+          ...configuredTabs,
+          ...(savedTabs || []),
+          ...DEFAULT_TABS,
+        ])
+      );
+
+      const detectedMonth = detectMonthFromFolderName(rawName);
+      let checkedTabs = resolveCheckedTabs(savedTabs, availableTabs, activeTab);
+
+      if (detectedMonth !== null) {
+        const matchingMonthTabs = availableTabs.filter((t) => doesTabMatchMonth(t, detectedMonth));
+        if (matchingMonthTabs.length > 0) {
+          checkedTabs = Array.from(new Set([...matchingMonthTabs, ...checkedTabs]));
+        }
+      }
+
+      if (checkedTabs.length === 0) {
+        return {
+          success: false,
+          folderPath,
+          folderName: rawName,
+          errorKind: "no_tabs",
+          reason: trText("Chưa chọn tab làm việc nào trên Google Sheet.", "No working sheet tabs selected."),
+        };
+      }
+
+      const configuredStatusValue =
+        profile.valueMappings?.find((v) => v.semanticRole === "PHOTO_PICK_STATUS_COMPLETED")
+          ?.sheetValue || "Đã lọc";
+
+      let extraction: MultiTabExtractionResult | null = null;
+      const tabRows: TabRows[] = [];
+      const failedTabs: string[] = [];
+
+      const primaryCandidateTab = checkedTabs[0];
+
+      if (primaryCandidateTab && checkedTabs.length > 1) {
+        try {
+          const startRow = getTabStartRow(profile, primaryCandidateTab);
+          const rows = await this.getTabRowsCached(
+            profile.spreadsheetId,
+            primaryCandidateTab,
+            startRow,
+            isMock,
+            options?.forceFresh
+          );
+          tabRows.push({ tabTitle: primaryCandidateTab, rows });
+
+          const candidateExtraction = extractCodesAcrossTabs(
+            rawName,
+            folderPath,
+            [{ tabTitle: primaryCandidateTab, rows }],
+            profile,
+            configuredStatusValue
+          );
+          const candidateHasCodes = (candidateExtraction.candidateColumns || []).some(
+            (c: any) => c.codeCount > 0
+          );
+          if (
+            candidateExtraction.status !== "NO_MATCH" &&
+            candidateExtraction.matchedRow &&
+            candidateHasCodes
+          ) {
+            extraction = candidateExtraction;
+          }
+        } catch {
+          failedTabs.push(primaryCandidateTab);
+        }
+      }
+
+      if (!extraction) {
+        const remainingTabs = checkedTabs.filter((t) => t !== primaryCandidateTab);
+        if (remainingTabs.length > 0) {
+          const results = await Promise.allSettled(
+            remainingTabs.map(async (tabTitle) => {
+              const startRow = getTabStartRow(profile, tabTitle);
+              const rows = await this.getTabRowsCached(
+                profile.spreadsheetId,
+                tabTitle,
+                startRow,
+                isMock,
+                options?.forceFresh
+              );
+              return { tabTitle, rows };
+            })
+          );
+          for (let i = 0; i < results.length; i++) {
+            const res = results[i];
+            if (res.status === "fulfilled") {
+              tabRows.push(res.value);
+            } else {
+              failedTabs.push(remainingTabs[i]);
+            }
+          }
+        }
+
+        if (tabRows.length === 0) {
+          return {
+            success: false,
+            folderPath,
+            folderName: rawName,
+            errorKind: "sheet_fetch_error",
+            reason: trText(
+              `Không thể kết nối tải dữ liệu trang tính (Lỗi tại Tab: ${failedTabs.join(", ")}).`,
+              `Failed to load spreadsheet data (Failed tab(s): ${failedTabs.join(", ")}).`
+            ),
+          };
+        }
+
+        extraction = extractCodesAcrossTabs(
+          rawName,
+          folderPath,
+          tabRows,
+          profile,
+          configuredStatusValue
+        );
+      }
+
+      if (extraction.status === "NO_MATCH" || !extraction.matchedRow) {
+        const unsearchedTabs = availableTabs.filter((t) => !checkedTabs.includes(t));
+        const prioritizedFallbackTabs = [...unsearchedTabs].sort((a, b) => {
+          if (detectedMonth !== null) {
+            const aHas = doesTabMatchMonth(a, detectedMonth) ? 1 : 0;
+            const bHas = doesTabMatchMonth(b, detectedMonth) ? 1 : 0;
+            if (aHas !== bHas) return bHas - aHas;
+          }
+          return 0;
+        });
+
+        const batchFallback = prioritizedFallbackTabs.slice(0, 3);
+        const fallbackResults = await Promise.allSettled(
+          batchFallback.map(async (fallbackTab) => {
+            const startRow = getTabStartRow(profile, fallbackTab);
+            const rows = await this.getTabRowsCached(
+              profile.spreadsheetId,
+              fallbackTab,
+              startRow,
+              isMock,
+              options?.forceFresh
+            );
+            return { fallbackTab, rows };
+          })
+        );
+
+        for (const res of fallbackResults) {
+          if (res.status === "fulfilled") {
+            const { fallbackTab, rows } = res.value;
+            const fallbackExtraction = extractCodesAcrossTabs(
+              rawName,
+              folderPath,
+              [{ tabTitle: fallbackTab, rows }],
+              profile,
+              configuredStatusValue
+            );
+            if (fallbackExtraction.status !== "NO_MATCH" && fallbackExtraction.matchedRow) {
+              extraction = fallbackExtraction;
+              break;
+            }
+          }
+        }
+      }
+
+      if (
+        extraction &&
+        (extraction.status === "NEEDS_REVIEW" || !extraction.matchedRow) &&
+        extraction.candidateRows &&
+        extraction.candidateRows.length > 0
+      ) {
+        const bestCandidate =
+          extraction.candidateRows.find((c: any) => {
+            const statusCol =
+              profile.fieldMappings?.find((m) => m.semanticField === "PHOTO_PICK_STATUS")
+                ?.columnLetter || "G";
+            const val = c.values[statusCol] || "";
+            return !val.toLowerCase().includes("đã lọc");
+          }) || extraction.candidateRows[0];
+
+        if (bestCandidate) {
+          const candidateTab = bestCandidate.tabTitle || profile.selectedTabTitle || checkedTabs[0] || "";
+          const tabProfile = getTabProfile(profile, candidateTab);
+          const cols = sheetExtractorService.detectCodeColumns(tabProfile, bestCandidate.values);
+          extraction = {
+            ...extraction,
+            matchedRow: bestCandidate.row,
+            matchedTabTitle: candidateTab,
+            status: "READY",
+            reason: trText(
+              `Tự động khớp theo hàng điểm cao nhất (${bestCandidate.matchedFields.join(", ")})`,
+              `Auto-matched top scoring row (${bestCandidate.matchedFields.join(", ")})`
+            ),
+            targetSnapshot: bestCandidate.values,
+            candidateColumns: cols,
+          };
+        }
+      }
+
+      if (!extraction || extraction.status === "NO_MATCH" || !extraction.matchedRow) {
+        return {
+          success: false,
+          folderPath,
+          folderName: rawName,
+          errorKind: "no_sheet_row",
+          reason: trText(
+            `Không tìm thấy dòng tương ứng với "${rawName}" trên Google Sheet.`,
+            `No matching row found for "${rawName}" on Google Sheet.`
+          ),
+        };
+      }
+
+      let candidateCols = extraction.candidateColumns || [];
+      let columnsWithCodes = candidateCols.filter((c: any) => c.codeCount > 0);
+
+      if (columnsWithCodes.length === 0 && extraction.sameFileRows && extraction.sameFileRows.length > 1) {
+        const altSameFile =
+          extraction.sameFileRows.find((r) => r.hasCodes && !r.isCompleted) ||
+          extraction.sameFileRows.find((r) => r.hasCodes);
+        if (altSameFile) {
+          const altExtraction = extractCodesAcrossTabs(
+            rawName,
+            folderPath,
+            tabRows,
+            profile,
+            configuredStatusValue,
+            { tabTitle: altSameFile.tabTitle, row: altSameFile.row }
+          );
+          if (altExtraction.candidateColumns.some((c: any) => c.codeCount > 0)) {
+            extraction = altExtraction;
+            candidateCols = extraction.candidateColumns || [];
+            columnsWithCodes = candidateCols.filter((c: any) => c.codeCount > 0);
+          }
+        }
+      }
+
+      if (columnsWithCodes.length === 0 && extraction.candidateRows && extraction.candidateRows.length > 0) {
+        for (const cand of extraction.candidateRows) {
+          if (cand.row === extraction.matchedRow && cand.tabTitle === extraction.matchedTabTitle) continue;
+          const candTab = cand.tabTitle || profile.selectedTabTitle || checkedTabs[0] || "";
+          const tabProfile = getTabProfile(profile, candTab);
+          const cols = sheetExtractorService.detectCodeColumns(tabProfile, cand.values);
+          if (cols.some((c: any) => c.codeCount > 0)) {
+            extraction = {
+              ...extraction,
+              matchedRow: cand.row,
+              matchedTabTitle: candTab,
+              status: "READY",
+              reason: trText(
+                `Khớp theo hàng có mã ảnh (${cand.matchedFields.join(", ")})`,
+                `Matched row with photo codes (${cand.matchedFields.join(", ")})`
+              ),
+              targetSnapshot: cand.values,
+              candidateColumns: cols,
+            };
+            candidateCols = cols;
+            columnsWithCodes = candidateCols.filter((c: any) => c.codeCount > 0);
+            break;
+          }
+        }
+      }
+
+      // Refresh a tab at most once per batch session if matched row had 0 codes in cache
+      if (columnsWithCodes.length === 0 && extraction.matchedRow && !options?.forceFresh) {
+        const matchedTab = extraction.matchedTabTitle || primaryCandidateTab;
+        const alreadyRefreshed = options?.refreshedTabs?.has(matchedTab) ?? false;
+        if (!alreadyRefreshed) {
+          options?.refreshedTabs?.add(matchedTab);
+          this.clearTabCache(profile.spreadsheetId, matchedTab);
+          try {
+            const startRow = getTabStartRow(profile, matchedTab);
+            const freshRows = await this.getTabRowsCached(
+              profile.spreadsheetId,
+              matchedTab,
+              startRow,
+              isMock,
+              true
+            );
+            const freshExtraction = extractCodesAcrossTabs(
+              rawName,
+              folderPath,
+              [{ tabTitle: matchedTab, rows: freshRows }],
+              profile,
+              configuredStatusValue,
+              { tabTitle: matchedTab, row: extraction.matchedRow }
+            );
+            if (freshExtraction.candidateColumns.some((c: any) => c.codeCount > 0)) {
+              extraction = freshExtraction;
+              candidateCols = extraction.candidateColumns || [];
+              columnsWithCodes = candidateCols.filter((c: any) => c.codeCount > 0);
+            }
+          } catch {
+            // Keep existing extraction
+          }
+        }
+      }
+
+      const activeCols = columnsWithCodes.length > 0 ? columnsWithCodes : candidateCols.slice(0, 1);
+      const formattedCodes = sheetExtractorService.formatExtractedCodes(activeCols);
+
+      if (!formattedCodes.trim()) {
+        return {
+          success: false,
+          folderPath,
+          folderName: rawName,
+          errorKind: "no_codes_on_sheet",
+          matchedRow: extraction.matchedRow,
+          tabTitle: extraction.matchedTabTitle,
+          reason: trText(
+            `Đã tìm thấy dòng ${extraction.matchedRow} nhưng khách chưa có mã chọn trên Sheet.`,
+            `Found row ${extraction.matchedRow}, but no photo codes are filled yet.`
+          ),
+        };
+      }
+
+      const matchedTab = extraction.matchedTabTitle || profile.selectedTabTitle || checkedTabs[0] || "";
+      const statusMapping = getTabStatusMapping(profile, matchedTab);
+      const codeCount = formattedCodes.split("\n").filter(Boolean).length;
+
+      return {
+        success: true,
+        folderPath,
+        folderName: rawName,
+        customerName: extraction.customerName,
+        formattedCodes,
+        codeCount,
+        matchedRow: extraction.matchedRow!,
+        tabTitle: matchedTab,
+        sheetFilterContext: {
+          profileId: profile.id,
+          spreadsheetId: profile.spreadsheetId,
+          tabTitle: matchedTab,
+          matchedRow: extraction.matchedRow!,
+          jobName: extraction.jobFolderName,
+          folderName: rawName,
+          statusColumnLetter: statusMapping?.columnLetter,
+          statusValue: configuredStatusValue,
+          autoUpdateOnFilterComplete: true,
+        },
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        folderPath,
+        folderName: rawName,
+        errorKind: "sheet_fetch_error",
+        reason: err?.message || String(err),
+      };
+    }
   }
 
   /**

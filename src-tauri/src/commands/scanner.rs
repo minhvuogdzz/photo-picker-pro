@@ -360,15 +360,25 @@ fn is_asset_subfolder_name(name: &str) -> bool {
     )
 }
 
+fn is_dir_entry_directory(entry: &std::fs::DirEntry) -> bool {
+    // Use d_type from readdir directly to avoid per-file stat() syscalls (huge speedup on
+    // Google Drive FileProvider / network mounts when folders contain thousands of RAW photos).
+    match entry.file_type() {
+        Ok(ft) if ft.is_dir() => true,
+        Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+        Ok(_) => false,
+        Err(_) => entry.path().is_dir(),
+    }
+}
+
 fn get_immediate_subdirs(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if !name.starts_with('.') {
-                    dirs.push(p);
+            if is_dir_entry_directory(&entry) {
+                let name = entry.file_name();
+                if !name.to_string_lossy().starts_with('.') {
+                    dirs.push(entry.path());
                 }
             }
         }
@@ -427,10 +437,15 @@ pub fn expand_batch_customer_folders_sync(paths: Vec<String>) -> Result<Vec<Cust
             continue;
         }
 
-        // Check if this is a Month folder:
-        // A Month folder has children (Days) whose own children contain customer folders (non-asset subdirs)
-        let is_month_folder = child_dirs.iter().take(5).any(|d| {
-            let sub_sub = get_immediate_subdirs(d);
+        // Check if this is a Month folder in parallel and cache the probed child subdirs
+        // so we never read the same directories twice on Google Drive / external disks.
+        let probed_count = child_dirs.len().min(5);
+        let probed_children: Vec<Vec<std::path::PathBuf>> = child_dirs[..probed_count]
+            .par_iter()
+            .map(|d| get_immediate_subdirs(d))
+            .collect();
+
+        let is_month_folder = probed_children.iter().any(|sub_sub| {
             sub_sub.iter().any(|sub_p| {
                 let name = sub_p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
                 !is_asset_subfolder_name(&name)
@@ -440,15 +455,20 @@ pub fn expand_batch_customer_folders_sync(paths: Vec<String>) -> Result<Vec<Cust
         if is_month_folder {
             let month_name = root.file_name().map(|n| n.to_string_lossy().to_string());
 
-            // Scan each Day folder in parallel
+            // Scan each Day folder in parallel (reusing already-probed subdirs for indices < probed_count)
             let day_results: Vec<Vec<CustomerFolderItem>> = child_dirs
                 .par_iter()
-                .map(|day_dir| {
+                .enumerate()
+                .map(|(idx, day_dir)| {
                     let day_name = day_dir.file_name().map(|n| n.to_string_lossy().to_string());
                     let mut items: Vec<CustomerFolderItem> = Vec::new();
-                    let cust_dirs = get_immediate_subdirs(day_dir);
+                    let cust_dirs: std::borrow::Cow<'_, [std::path::PathBuf]> = if idx < probed_count {
+                        std::borrow::Cow::Borrowed(&probed_children[idx])
+                    } else {
+                        std::borrow::Cow::Owned(get_immediate_subdirs(day_dir))
+                    };
 
-                    for p in cust_dirs {
+                    for p in cust_dirs.iter() {
                         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                         if !is_asset_subfolder_name(&name) {
                             items.push(CustomerFolderItem {

@@ -32,9 +32,8 @@ fn dirs_next() -> Option<PathBuf> {
     }
 }
 
-/// Loads application settings from disk.
-#[tauri::command]
-pub fn load_settings() -> Result<AppSettings, String> {
+/// Synchronous helper for internal Rust startup/lifecycle code.
+pub fn load_settings_sync() -> Result<AppSettings, String> {
     let config_dir = get_config_dir()?;
     let settings_path = config_dir.join("settings.json");
 
@@ -49,78 +48,102 @@ pub fn load_settings() -> Result<AppSettings, String> {
         .map_err(|e| format!("Failed to parse settings: {}", e))
 }
 
-/// Saves application settings to disk.
+/// Loads application settings from disk off the main thread.
 #[tauri::command]
-pub fn save_settings(settings: AppSettings) -> Result<(), String> {
-    let config_dir = get_config_dir()?;
-    fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("Failed to create config dir: {}", e))?;
-
-    let settings_path = config_dir.join("settings.json");
-    let content = serde_json::to_string_pretty(&settings)
-        .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-
-    fs::write(&settings_path, content)
-        .map_err(|e| format!("Failed to write settings: {}", e))
+pub async fn load_settings() -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(load_settings_sync)
+        .await
+        .map_err(|e| format!("Load settings task failed: {}", e))?
 }
 
-/// Loads operation history from disk. Returns the last 10 entries.
+/// Saves application settings to disk off the main thread.
 #[tauri::command]
-pub fn load_history() -> Result<Vec<HistoryEntry>, String> {
-    let config_dir = get_config_dir()?;
-    let history_path = config_dir.join("history.json");
+pub async fn save_settings(settings: AppSettings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config_dir = get_config_dir()?;
+        fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("Failed to create config dir: {}", e))?;
 
-    if !history_path.exists() {
-        return Ok(Vec::new());
-    }
+        let settings_path = config_dir.join("settings.json");
+        let content = serde_json::to_string_pretty(&settings)
+            .map_err(|e| format!("Failed to serialize settings: {}", e))?;
 
-    let content = fs::read_to_string(&history_path)
-        .map_err(|e| format!("Failed to read history: {}", e))?;
-
-    serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse history: {}", e))
+        fs::write(&settings_path, content)
+            .map_err(|e| format!("Failed to write settings: {}", e))
+    })
+    .await
+    .map_err(|e| format!("Save settings task failed: {}", e))?
 }
 
-/// Adds a new history entry. Keeps only the last 10 entries.
+/// Loads operation history from disk off the main thread. Returns the last 10 entries.
 #[tauri::command]
-pub fn add_history(entry: HistoryEntry) -> Result<(), String> {
-    let config_dir = get_config_dir()?;
-    fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("Failed to create config dir: {}", e))?;
+pub async fn load_history() -> Result<Vec<HistoryEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let config_dir = get_config_dir()?;
+        let history_path = config_dir.join("history.json");
 
-    let history_path = config_dir.join("history.json");
+        if !history_path.exists() {
+            return Ok(Vec::new());
+        }
 
-    let mut history = if history_path.exists() {
         let content = fs::read_to_string(&history_path)
             .map_err(|e| format!("Failed to read history: {}", e))?;
-        serde_json::from_str::<Vec<HistoryEntry>>(&content).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
 
-    // Add to front and keep max 10
-    history.insert(0, entry);
-    history.truncate(10);
-
-    let content = serde_json::to_string_pretty(&history)
-        .map_err(|e| format!("Failed to serialize history: {}", e))?;
-
-    fs::write(&history_path, content)
-        .map_err(|e| format!("Failed to write history: {}", e))
+        serde_json::from_str(&content)
+            .map_err(|e| format!("Failed to parse history: {}", e))
+    })
+    .await
+    .map_err(|e| format!("Load history task failed: {}", e))?
 }
 
-/// Clears all history entries.
+/// Adds a new history entry off the main thread. Keeps only the last 10 entries.
 #[tauri::command]
-pub fn clear_history() -> Result<(), String> {
-    let config_dir = get_config_dir()?;
-    let history_path = config_dir.join("history.json");
+pub async fn add_history(entry: HistoryEntry) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config_dir = get_config_dir()?;
+        fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("Failed to create config dir: {}", e))?;
 
-    if history_path.exists() {
-        fs::remove_file(&history_path)
-            .map_err(|e| format!("Failed to delete history: {}", e))?;
-    }
+        let history_path = config_dir.join("history.json");
 
-    Ok(())
+        let mut history = if history_path.exists() {
+            let content = fs::read_to_string(&history_path)
+                .map_err(|e| format!("Failed to read history: {}", e))?;
+            serde_json::from_str::<Vec<HistoryEntry>>(&content).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // Add to front and keep max 10
+        history.insert(0, entry);
+        history.truncate(10);
+
+        let content = serde_json::to_string_pretty(&history)
+            .map_err(|e| format!("Failed to serialize history: {}", e))?;
+
+        fs::write(&history_path, content)
+            .map_err(|e| format!("Failed to write history: {}", e))
+    })
+    .await
+    .map_err(|e| format!("Add history task failed: {}", e))?
+}
+
+/// Clears all history entries off the main thread.
+#[tauri::command]
+pub async fn clear_history() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let config_dir = get_config_dir()?;
+        let history_path = config_dir.join("history.json");
+
+        if history_path.exists() {
+            fs::remove_file(&history_path)
+                .map_err(|e| format!("Failed to delete history: {}", e))?;
+        }
+
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Clear history task failed: {}", e))?
 }
 
 fn find_child_dir(parent: &PathBuf, search: &str) -> Option<PathBuf> {

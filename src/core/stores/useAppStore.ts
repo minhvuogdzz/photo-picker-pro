@@ -17,6 +17,10 @@ import type {
   BulkReportRow,
   BulkRunState,
 } from "../../modules/photo-picker/features/bulk/bulkQueue.ts";
+import type {
+  BulkOverviewErrorBadge,
+  BulkOverviewScanState,
+} from "../../modules/photo-picker/features/bulk/bulkOverview.ts";
 import {
   BULK_SESSION_STORAGE_KEY,
   folderBaseName,
@@ -176,11 +180,28 @@ interface AppState {
   readonly bulkEditorSource: string | null;
   readonly bulkRun: BulkRunState | null;
   readonly bulkReport: BulkReport | null;
+  readonly bulkOverviewScan: BulkOverviewScanState | null;
+  readonly bulkOverviewErrors: Readonly<Record<string, BulkOverviewErrorBadge>>;
   enqueueBulkItem: (item: BulkReadyItem) => void;
+  enqueueBulkItemsBatch: (items: readonly BulkReadyItem[]) => void;
   removeBulkItem: (folder: string) => void;
   setBulkScanCompleted: (val: boolean) => void;
   setBulkRun: (run: BulkRunState | null) => void;
   setBulkReport: (report: BulkReport | null) => void;
+  setBulkOverviewScan: (scan: BulkOverviewScanState | null) => void;
+  setBulkOverviewErrors: (errors: Readonly<Record<string, BulkOverviewErrorBadge>>) => void;
+  clearBulkOverviewError: (folderPath: string) => void;
+  hydrateBulkCustomerWorkspace: (payload: {
+    readonly folderPath: string;
+    readonly rawCodeInput: string;
+    readonly parsedCodes: CustomerCode[];
+    readonly scannedFiles: PhotoFile[];
+    readonly lastScanSignature: string | null;
+    readonly matchResult: MatchResult | null;
+    readonly sheetFilterContext: SheetFilterContext | null;
+    readonly autoFindStatus: AutoFindProcessStatus | null;
+    readonly phase: AppPhase;
+  }) => void;
   updateBulkReportRow: (folderPath: string, patch: Partial<BulkReportRow>) => void;
   /** Applies a finished bulk run: done customers leave the queue for the trash, failed ones stay marked. */
   finishBulkRun: (outcome: {
@@ -263,6 +284,7 @@ const loadStoredPickerMode = (): PickerMode => {
 };
 
 const EMPTY_BULK_READY: BulkReadyMap = {};
+const EMPTY_BULK_OVERVIEW_ERRORS: Readonly<Record<string, BulkOverviewErrorBadge>> = {};
 
 /** Restores the Lọc hàng loạt queue saved before the app was closed. */
 const loadStoredBulkState = (mode: PickerMode) => {
@@ -320,6 +342,8 @@ const initialState = {
   bulkEditorSource: null as string | null,
   bulkRun: null as BulkRunState | null,
   bulkReport: null as BulkReport | null,
+  bulkOverviewScan: null as BulkOverviewScanState | null,
+  bulkOverviewErrors: EMPTY_BULK_OVERVIEW_ERRORS,
   dontAskRemoveCompleted: loadStoredDontAsk(),
   completedCustomerPendingRemoval: null as { folderPath: string; folderName: string } | null,
   rawCodeInput: "",
@@ -630,11 +654,17 @@ export const useAppStore = create<AppState>((set) => ({
           bulkScanCompleted: state.bulkScanCompleted && Object.keys(rest).length > 0,
         };
       }
+      let overviewErrorPatch = {};
+      if (state.bulkOverviewErrors[folder]) {
+        const { [folder]: _removedErr, ...restErr } = state.bulkOverviewErrors;
+        overviewErrorPatch = { bulkOverviewErrors: restErr };
+      }
       return {
         inputFolders: nextInputFolders,
         batchCustomerFolders: nextBatchFolders,
         selectedInputFolders: nextSelected,
         ...bulkPatch,
+        ...overviewErrorPatch,
         ...(wasSelected ? { bulkEditorSource: null } : {}),
         ...(wasSelected
           ? {
@@ -669,14 +699,40 @@ export const useAppStore = create<AppState>((set) => ({
       bulkReadyItems: EMPTY_BULK_READY,
       bulkScanCompleted: false,
       bulkEditorSource: null,
+      bulkOverviewScan: null,
+      bulkOverviewErrors: EMPTY_BULK_OVERVIEW_ERRORS,
     }),
 
   enqueueBulkItem: (item) =>
-    set((state) => ({
-      bulkReadyItems: { ...state.bulkReadyItems, [item.folderPath]: item },
-      // The editor now shows codes that belong to this queued customer.
-      bulkEditorSource: item.folderPath,
-    })),
+    set((state) => {
+      const nextOverviewErrors = state.bulkOverviewErrors[item.folderPath]
+        ? (() => {
+            const { [item.folderPath]: _removed, ...rest } = state.bulkOverviewErrors;
+            return rest;
+          })()
+        : state.bulkOverviewErrors;
+      return {
+        bulkReadyItems: { ...state.bulkReadyItems, [item.folderPath]: item },
+        bulkOverviewErrors: nextOverviewErrors,
+        // The editor now shows codes that belong to this queued customer.
+        bulkEditorSource: item.folderPath,
+      };
+    }),
+
+  enqueueBulkItemsBatch: (items) =>
+    set((state) => {
+      if (items.length === 0) return state;
+      const nextReady: Record<string, BulkReadyItem> = { ...state.bulkReadyItems };
+      const nextErrors: Record<string, BulkOverviewErrorBadge> = { ...state.bulkOverviewErrors };
+      for (const item of items) {
+        nextReady[item.folderPath] = item;
+        delete nextErrors[item.folderPath];
+      }
+      return {
+        bulkReadyItems: nextReady,
+        bulkOverviewErrors: nextErrors,
+      };
+    }),
 
   removeBulkItem: (folder) =>
     set((state) => {
@@ -691,6 +747,29 @@ export const useAppStore = create<AppState>((set) => ({
   setBulkScanCompleted: (val) => set({ bulkScanCompleted: val }),
   setBulkRun: (run) => set({ bulkRun: run }),
   setBulkReport: (report) => set({ bulkReport: report }),
+  setBulkOverviewScan: (scan) => set({ bulkOverviewScan: scan }),
+  setBulkOverviewErrors: (errors) => set({ bulkOverviewErrors: errors }),
+  clearBulkOverviewError: (folderPath) =>
+    set((state) => {
+      if (!state.bulkOverviewErrors[folderPath]) return state;
+      const { [folderPath]: _removed, ...rest } = state.bulkOverviewErrors;
+      return { bulkOverviewErrors: rest };
+    }),
+  hydrateBulkCustomerWorkspace: (payload) =>
+    set({
+      selectedInputFolders: [payload.folderPath],
+      rawCodeInput: payload.rawCodeInput,
+      parsedCodes: payload.parsedCodes,
+      scannedFiles: payload.scannedFiles,
+      lastScanSignature: payload.lastScanSignature,
+      matchResult: payload.matchResult,
+      copyResult: null,
+      sheetFilterContext: payload.sheetFilterContext,
+      autoFindStatus: payload.autoFindStatus,
+      phase: payload.phase,
+      bulkEditorSource: null,
+      codeLineFocusRequest: null,
+    }),
   updateBulkReportRow: (folderPath, patch) =>
     set((state) => {
       if (!state.bulkReport) return state;
@@ -727,6 +806,7 @@ export const useAppStore = create<AppState>((set) => ({
         batchCustomerFolders: state.batchCustomerFolders.filter((b) => !done.has(b.folder_path)),
         selectedInputFolders: nextActive ? [nextActive] : [],
         bulkReadyItems: nextReady,
+        bulkOverviewErrors: EMPTY_BULK_OVERVIEW_ERRORS,
         bulkScanCompleted: state.bulkScanCompleted && Object.keys(nextReady).length > 0,
         bulkEditorSource: null,
         ejectedCustomers: [

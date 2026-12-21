@@ -109,8 +109,15 @@ pub fn update_system_theme_icon(_theme: String) -> Result<(), String> {
 ///   expand it into all its immediate non-hidden subdirectories.
 /// - If the folder contains <= 1 immediate non-hidden subdirectories (or 0):
 ///   keep the folder itself as the starting point.
+/// Runs off the main thread and uses `entry.file_type()` to avoid per-file `stat()` calls.
 #[tauri::command]
-pub fn resolve_smart_input_folders(paths: Vec<String>) -> Result<Vec<String>, String> {
+pub async fn resolve_smart_input_folders(paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || resolve_smart_input_folders_sync(paths))
+        .await
+        .map_err(|e| format!("Resolve input folders task failed: {}", e))?
+}
+
+pub fn resolve_smart_input_folders_sync(paths: Vec<String>) -> Result<Vec<String>, String> {
     use std::collections::HashSet;
     let mut resolved_paths: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -121,18 +128,23 @@ pub fn resolve_smart_input_folders(paths: Vec<String>) -> Result<Vec<String>, St
             continue;
         }
 
-        // Read immediate non-hidden subdirectories
+        // Read immediate non-hidden subdirectories without per-file stat() calls
         let mut subdirs: Vec<std::path::PathBuf> = match fs::read_dir(root) {
             Ok(entries) => entries
                 .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| {
-                    if !p.is_dir() {
+                .filter(|entry| {
+                    let is_dir = match entry.file_type() {
+                        Ok(ft) if ft.is_dir() => true,
+                        Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+                        Ok(_) => false,
+                        Err(_) => entry.path().is_dir(),
+                    };
+                    if !is_dir {
                         return false;
                     }
-                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    !name.starts_with('.')
+                    !entry.file_name().to_string_lossy().starts_with('.')
                 })
+                .map(|e| e.path())
                 .collect(),
             Err(_) => Vec::new(),
         };
@@ -296,7 +308,7 @@ mod tests {
         create_dir_all(parent_folder.join(".DS_Store_dir")).unwrap();
 
         let parent_str = parent_folder.to_string_lossy().to_string();
-        let res = resolve_smart_input_folders(vec![parent_str]).unwrap();
+        let res = resolve_smart_input_folders_sync(vec![parent_str]).unwrap();
 
         assert_eq!(res.len(), 3);
         assert!(res.iter().any(|p| p.ends_with("18-8 10h Hoa Anh Nguyễn")));
@@ -314,7 +326,7 @@ mod tests {
         create_dir_all(&inner_folder).unwrap();
 
         let cust_str = cust_folder.to_string_lossy().to_string();
-        let res = resolve_smart_input_folders(vec![cust_str.clone()]).unwrap();
+        let res = resolve_smart_input_folders_sync(vec![cust_str.clone()]).unwrap();
 
         // Since cust_folder has only 1 subfolder, the starting point is cust_folder itself
         assert_eq!(res.len(), 1);
@@ -331,7 +343,7 @@ mod tests {
         File::create(cust_folder.join("IMG_0001.JPG")).unwrap();
 
         let cust_str = cust_folder.to_string_lossy().to_string();
-        let res = resolve_smart_input_folders(vec![cust_str.clone()]).unwrap();
+        let res = resolve_smart_input_folders_sync(vec![cust_str.clone()]).unwrap();
 
         assert_eq!(res.len(), 1);
         assert_eq!(res[0], cust_str);

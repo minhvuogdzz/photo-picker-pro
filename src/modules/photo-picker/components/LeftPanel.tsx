@@ -3,7 +3,7 @@ import { isQueuePickerMode, useAppStore } from "@/core/stores/useAppStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
 import { useSettingsStore } from "@/core/stores/useSettingsStore";
 import { useTranslation } from "@/core/lib/i18n";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolders } from "@/core/services/folderDialogService";
 import { listen } from "@tauri-apps/api/event";
 import {
   FolderPlus,
@@ -37,6 +37,10 @@ import { FolderPreviewModal } from "./FolderPreviewModal";
 import { FoundPhotosPreviewModal } from "./FoundPhotosPreviewModal";
 import { analyzeCodeInputLines } from "../utils/codeLineHighlighter";
 import { summarizeBulkQueue } from "../features/bulk/bulkQueue";
+import {
+  clearCachedOverviewError,
+  hydrateOverviewErrorFolder,
+} from "../features/bulk/bulkOverviewService";
 
 interface LeftPanelProps {
   readonly width?: number;
@@ -57,9 +61,15 @@ export function LeftPanel({
   const pickerMode = useAppStore((s) => s.pickerMode);
   const isQueueMode = isQueuePickerMode(pickerMode);
   const bulkReadyItems = useAppStore((s) => s.bulkReadyItems);
+  const bulkOverviewErrors = useAppStore((s) => s.bulkOverviewErrors);
   const bulkScanCompleted = useAppStore((s) => s.bulkScanCompleted);
   const setBulkScanCompleted = useAppStore((s) => s.setBulkScanCompleted);
-  const isBulkRunning = useAppStore((s) => s.bulkRun !== null);
+  const isBulkRunning = useAppStore(
+    (s) =>
+      s.bulkRun !== null ||
+      s.bulkOverviewScan?.status === "scanning" ||
+      s.bulkOverviewScan?.status === "cancelling"
+  );
   const setPickerMode = useAppStore((s) => s.setPickerMode);
   const batchCustomerFolders = useAppStore((s) => s.batchCustomerFolders);
   const selectSingleInputFolder = useAppStore((s) => s.selectSingleInputFolder);
@@ -78,6 +88,7 @@ export function LeftPanel({
   const { t, tr } = useTranslation();
 
   const [isDragging, setIsDragging] = useState(false);
+  const [isPickingFolder, setIsPickingFolder] = useState(false);
   const [isExpandingBatch, setIsExpandingBatch] = useState(false);
   const [isCollapsedState, setIsCollapsedState] = useState(true);
   const isCollapsed = controlledCollapsed ?? isCollapsedState;
@@ -120,6 +131,10 @@ export function LeftPanel({
   const handleSelectCustomer = (folder: string) => {
     const st = useAppStore.getState();
     const currentActive = st.selectedInputFolders[0] || st.inputFolders[0];
+    // If Overview Scan already scanned this error folder, restore its codes & errors instantly.
+    if (st.pickerMode === "bulk" && !st.bulkReadyItems[folder] && hydrateOverviewErrorFolder(folder)) {
+      return;
+    }
     selectSingleInputFolder(folder);
     // A queued (green dot) customer already has its codes: never let Auto Find overwrite them.
     if (st.autoFindEnabled && !(st.pickerMode === "bulk" && st.bulkReadyItems[folder])) {
@@ -135,10 +150,13 @@ export function LeftPanel({
   };
 
   useEffect(() => {
+    let cancelled = false;
     let unlistenFileDrop: (() => void) | null = null;
     let unlistenDragDrop: (() => void) | null = null;
     let unlistenHover: (() => void) | null = null;
     let unlistenCancel: (() => void) | null = null;
+    let unlistenDragEnter: (() => void) | null = null;
+    let unlistenDragLeave: (() => void) | null = null;
 
     const handleDropPaths = async (paths: string[]) => {
       setIsDragging(false);
@@ -185,7 +203,7 @@ export function LeftPanel({
         // Try the modern Tauri v2 window API if available
         try {
           const { getCurrentWindow } = await import('@tauri-apps/api/window');
-          unlistenDragDrop = await getCurrentWindow().onDragDropEvent((event) => {
+          const unlisten = await getCurrentWindow().onDragDropEvent((event) => {
             if (event.payload.type === 'over') {
               setIsDragging(true);
             } else if (event.payload.type === 'drop') {
@@ -194,14 +212,32 @@ export function LeftPanel({
               setIsDragging(false);
             }
           });
+          if (cancelled) {
+            unlisten();
+          } else {
+            unlistenDragDrop = unlisten;
+          }
         } catch (e) {
           console.warn("Tauri v2 window API not available, falling back to events");
           // Fallback to global events
-          unlistenFileDrop = await listen<any>("tauri://file-drop", handleDropPayload);
-          unlistenHover = await listen("tauri://file-drop-hover", () => setIsDragging(true));
-          unlistenCancel = await listen("tauri://file-drop-cancelled", () => setIsDragging(false));
-          await listen("tauri://drag-enter", () => setIsDragging(true));
-          await listen("tauri://drag-leave", () => setIsDragging(false));
+          const u1 = await listen<any>("tauri://file-drop", handleDropPayload);
+          const u2 = await listen("tauri://file-drop-hover", () => setIsDragging(true));
+          const u3 = await listen("tauri://file-drop-cancelled", () => setIsDragging(false));
+          const u4 = await listen("tauri://drag-enter", () => setIsDragging(true));
+          const u5 = await listen("tauri://drag-leave", () => setIsDragging(false));
+          if (cancelled) {
+            u1();
+            u2();
+            u3();
+            u4();
+            u5();
+          } else {
+            unlistenFileDrop = u1;
+            unlistenHover = u2;
+            unlistenCancel = u3;
+            unlistenDragEnter = u4;
+            unlistenDragLeave = u5;
+          }
         }
       } catch (err) {
         console.error("Failed to setup drag and drop", err);
@@ -211,26 +247,29 @@ export function LeftPanel({
     setupDragDrop();
 
     return () => {
+      cancelled = true;
       if (unlistenFileDrop) unlistenFileDrop();
       if (unlistenDragDrop) unlistenDragDrop();
       if (unlistenHover) unlistenHover();
       if (unlistenCancel) unlistenCancel();
+      if (unlistenDragEnter) unlistenDragEnter();
+      if (unlistenDragLeave) unlistenDragLeave();
     };
   }, [addInputFolder, pickerMode]);
 
   const handleAddFolder = async () => {
+    if (isPickingFolder || isExpandingBatch) return;
+    setIsPickingFolder(true);
     try {
       const isMultiAllowed = isQueuePickerMode(pickerMode);
-      const selected = await open({
-        directory: true,
+      const folders = await pickFolders({
         multiple: isMultiAllowed,
         title: isMultiAllowed
           ? tr("Chọn thư mục Tháng, Ngày hoặc nhiều khách", "Select Month, Day, or customer folders")
           : tr("Chọn thư mục ảnh của khách", "Select customer photo folder"),
       });
 
-      if (selected) {
-        const folders = Array.isArray(selected) ? selected : [selected];
+      if (folders && folders.length > 0) {
         if (isQueuePickerMode(pickerMode) || folders.length > 1) {
           if (!isQueuePickerMode(pickerMode)) {
             setPickerMode("multi");
@@ -252,6 +291,8 @@ export function LeftPanel({
       }
     } catch (error) {
       console.error("Failed to open folder dialog:", error);
+    } finally {
+      setIsPickingFolder(false);
     }
   };
 
@@ -278,6 +319,14 @@ export function LeftPanel({
       return norm.includes(normQ) || f.toLowerCase().includes(q);
     });
   }, [inputFolders, searchQuery]);
+
+  const batchMetaByPath = useMemo(() => {
+    const map = new Map<string, (typeof batchCustomerFolders)[number]>();
+    for (const item of batchCustomerFolders) {
+      map.set(item.folder_path, item);
+    }
+    return map;
+  }, [batchCustomerFolders]);
 
   const bulkSummary = useMemo(
     () => summarizeBulkQueue(inputFolders, bulkReadyItems),
@@ -453,6 +502,7 @@ export function LeftPanel({
                   ) {
                     return;
                   }
+                  clearCachedOverviewError();
                   clearInputFolders();
                 }}
                 className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
@@ -464,11 +514,16 @@ export function LeftPanel({
 
             <button
               type="button"
+              disabled={isPickingFolder || isExpandingBatch || isBulkRunning}
               onClick={handleAddFolder}
-              className="btn-macos w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer"
+              className="btn-macos w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50"
               title={isQueueMode ? tr("Thêm thư mục Tháng, Ngày hoặc Khách", "Add Month, Day, or Customer folder") : t("add_folder")} aria-label={isQueueMode ? tr("Thêm thư mục Tháng, Ngày hoặc Khách", "Add Month, Day, or Customer folder") : t("add_folder")}
             >
-              <FolderPlus size={14} strokeWidth={1.75} />
+              {isPickingFolder ? (
+                <Loader2 size={14} className="animate-spin text-primary" />
+              ) : (
+                <FolderPlus size={14} strokeWidth={1.75} />
+              )}
             </button>
 
             <button
@@ -638,8 +693,9 @@ export function LeftPanel({
             filteredFolders.map((folder) => {
               const isSelected = selectedInputFolders.includes(folder);
               const folderName = getFolderName(folder);
-              const batchMeta = batchCustomerFolders.find((b) => b.folder_path === folder);
+              const batchMeta = batchMetaByPath.get(folder);
               const readyItem = pickerMode === "bulk" ? bulkReadyItems[folder] : undefined;
+              const overviewErr = pickerMode === "bulk" && !readyItem ? bulkOverviewErrors[folder] : undefined;
               const hadRunErrors = (readyItem?.lastRunErrorCount ?? 0) > 0;
 
               return (
@@ -678,14 +734,18 @@ export function LeftPanel({
                               ? hadRunErrors
                                 ? tr("Lần lọc trước bị lỗi", "Last run had errors")
                                 : tr("Đã quét xong, sẵn sàng lọc", "Scanned, ready to filter")
-                              : tr("Chưa quét", "Not scanned yet")
+                              : overviewErr
+                                ? tr("Phát hiện lỗi khi quét tổng quan, cần kiểm tra thủ công", "Error found in overview scan, needs manual review")
+                                : tr("Chưa quét", "Not scanned yet")
                           }
                           className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
                             readyItem
                               ? hadRunErrors
                                 ? "bg-destructive"
                                 : "bg-success shadow-[0_0_0_2px_rgba(52,199,89,0.18)]"
-                              : "border border-foreground/30"
+                              : overviewErr
+                                ? "bg-warning shadow-[0_0_0_2px_rgba(255,159,10,0.2)]"
+                                : "border border-foreground/30"
                           }`}
                         />
                       )}
@@ -699,7 +759,7 @@ export function LeftPanel({
                       </span>
                     </div>
 
-                    {(batchMeta?.day_name || readyItem) && (
+                    {(batchMeta?.day_name || readyItem || overviewErr) && (
                       <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground min-w-0">
                         {batchMeta?.day_name && <span className="font-mono truncate">{batchMeta.day_name}</span>}
                         {readyItem && (
@@ -715,6 +775,22 @@ export function LeftPanel({
                                 {tr(` · ${readyItem.lastRunErrorCount} lỗi`, ` · ${readyItem.lastRunErrorCount} errors`)}
                               </span>
                             )}
+                          </span>
+                        )}
+                        {!readyItem && overviewErr && (
+                          <span className="text-warning truncate">
+                            {overviewErr.missingCount > 0 || overviewErr.duplicateCount > 0
+                              ? [
+                                  overviewErr.missingCount > 0
+                                    ? tr(`thiếu ${overviewErr.missingCount}`, `${overviewErr.missingCount} missing`)
+                                    : null,
+                                  overviewErr.duplicateCount > 0
+                                    ? tr(`trùng ${overviewErr.duplicateCount}`, `${overviewErr.duplicateCount} dup`)
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : tr("cần kiểm tra", "needs review")}
                           </span>
                         )}
                       </span>
@@ -739,6 +815,7 @@ export function LeftPanel({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      clearCachedOverviewError(folder);
                       removeInputFolder(folder);
                     }}
                     className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-all cursor-pointer shrink-0"

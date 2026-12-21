@@ -2,6 +2,18 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.3.1] - 2026-12-21
+
+**Photo Picker Pro: Quét tổng quan hàng loạt, chọn thư mục siêu mượt & chuẩn hoá nháy đỏ sai mã**
+
+- **Quét tổng quan trong Lọc hàng loạt (Option 3):** Thêm nút **Quét tổng quan** ngay bên cạnh nút **Đưa vào hàng đợi**. Khi bật **Auto Find**, bấm Quét tổng quan sẽ tự quét toàn bộ thư mục khách đang có, hiển thị khung tổng hợp số **thư mục sẵn sàng** và **thư mục có lỗi** kèm nút **Bắt đầu kế hoạch** — mọi thư mục không có file lỗi (không thiếu, không trùng mã) được đưa thẳng vào hàng đợi (chấm xanh sẵn sàng), còn các thư mục lỗi được tự động nhảy vào kiểm tra và đưa vào hàng đợi thủ công.
+- **Sửa triệt để chậm/đơ khi chọn thư mục đầu vào & đầu ra:** Thay hộp thoại modal sheet bị khóa luồng trên macOS bằng `NSOpenPanel` bất đồng bộ độc lập (`pick_folders_native`) kèm tự lọc bookmark hỏng ở luồng nền và chống bấm đúp; tối ưu đọc danh sách thư mục con không gọi `stat()` từng file (tăng tốc vượt trội trên Google Drive / ổ mạng) và đưa thao tác lưu cài đặt / phân rã thư mục sang luồng nền.
+- **Chuẩn hoá nháy đỏ `Sai mã`:** Chỉ tô đỏ/gạch chân `Sai mã` cho các mã file ảnh thực sự bị thiếu; không còn báo sai mã cho các dòng chữ, tiêu đề hay số thứ tự thông thường (như `1`, `2`, `concept 1`, `Máy 2`).
+
+*(EN Highlights: Adds "Overview scan" inside Photo Picker Pro's Bulk filter mode — with Auto Find enabled, it scans all unqueued customer folders, splits them into Ready (zero missing/duplicate errors) vs Error folders, and "Start plan" auto-queues every ready folder (green dot) while jumping straight into error folders for manual review. Permanently fixes folder picker lag/freezes via a non-blocking native macOS NSOpenPanel + zero-stat directory expansion + async settings I/O. Fixes red "Missing" line highlights so non-code headings/numbers like "1", "2", or "concept 1" are never flagged.)*
+
+---
+
 ## [v4.3.0] - 2026-12-10
 
 **Photo Picker Pro: Lọc hàng loạt — quét từng khách, lọc tất cả một lần**

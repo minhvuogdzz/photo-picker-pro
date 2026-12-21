@@ -17,7 +17,7 @@ import {
   ChevronUp,
   Search,
 } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolders } from "@/core/services/folderDialogService";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useContactSheetStore } from "../stores/useContactSheetStore";
 import { folderScannerService } from "../services/folderScannerService";
@@ -186,13 +186,11 @@ export function BatchRunnerView() {
 
   const handlePickFolders = async () => {
     try {
-      const selected = await open({
-        directory: true,
+      const paths = await pickFolders({
         multiple: true,
         title: tr("Chọn thư mục chứa các job hoàn thành của ngày", "Select folder(s) containing completed jobs"),
       });
-      if (selected) {
-        const paths = Array.isArray(selected) ? selected : [selected];
+      if (paths && paths.length > 0) {
         await handleProcessFolderPaths(paths);
       }
     } catch (err) {

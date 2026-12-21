@@ -46,7 +46,7 @@ export function buildScanRequest(state: ScanRequestState) {
  * the queue modes: fix a code, re-check a queued customer) re-matches instantly instead of walking the
  * folder again. Stale entries are harmless: a scan with missing codes refreshes from disk below.
  */
-const SCAN_CACHE_LIMIT = 8;
+const SCAN_CACHE_LIMIT = 40;
 const scanCache = new Map<string, PhotoFile[]>();
 
 export function rememberScan(signature: string, files: PhotoFile[]): void {

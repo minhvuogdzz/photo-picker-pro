@@ -42,7 +42,7 @@ pub fn run() {
             }
             tray::create_tray(app.handle())?;
 
-            let settings = commands::config::load_settings().unwrap_or_default();
+            let settings = commands::config::load_settings_sync().unwrap_or_default();
             if settings.auto_start {
                 use tauri_plugin_autostart::ManagerExt;
                 let _ = app.autolaunch().enable();
@@ -74,7 +74,7 @@ pub fn run() {
                 }
 
                 if label == "main" {
-                    let should_hide = commands::config::load_settings()
+                    let should_hide = commands::config::load_settings_sync()
                         .map(|s| s.close_to_tray)
                         .unwrap_or(true);
                     if should_hide {
@@ -117,6 +117,7 @@ pub fn run() {
             commands::copy::copy_files,
             commands::copy::copy_files_bulk,
             commands::copy::cancel_copy,
+            commands::dialog::pick_folders_native,
             commands::logger::export_log,
             commands::logger::export_missing,
             commands::system_utils::resolve_smart_input_folders,

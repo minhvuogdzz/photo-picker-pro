@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ListPlus, Loader2, Undo2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ListPlus, Loader2, Radar, Undo2, Zap } from "lucide-react";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { useTranslation } from "@/core/lib/i18n";
 import { getFolderName } from "@/core/lib/utils";
@@ -10,6 +10,8 @@ import {
   commitBulkItem,
   type QueueCheckWarnings,
 } from "../features/bulk/bulkFilterService";
+import { runBulkOverviewScan } from "../features/bulk/bulkOverviewService";
+import { autoFindService } from "../services/autoFindService";
 
 /** Fired by the ⌘⇧↩ shortcut in the right panel. */
 export const BULK_ENQUEUE_SHORTCUT_EVENT = "photo-picker:bulk-enqueue";
@@ -31,17 +33,28 @@ export function BulkQueueActions() {
   const inputFolders = useAppStore((s) => s.inputFolders);
   const bulkReadyItems = useAppStore((s) => s.bulkReadyItems);
   const removeBulkItem = useAppStore((s) => s.removeBulkItem);
+  const autoFindEnabled = useAppStore((s) => s.autoFindEnabled);
+  const setAutoFindEnabled = useAppStore((s) => s.setAutoFindEnabled);
+  const isOverviewScanning = useAppStore(
+    (s) => s.bulkOverviewScan?.status === "scanning" || s.bulkOverviewScan?.status === "cancelling"
+  );
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [needsAutoFindPrompt, setNeedsAutoFindPrompt] = useState(false);
   const [pending, setPending] = useState<{ item: BulkReadyItem; warnings: QueueCheckWarnings } | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const unscannedCount = inputFolders.reduce((n, f) => (bulkReadyItems[f] ? n : n + 1), 0);
 
   // A pending confirmation belongs to one customer and one set of codes.
   useEffect(() => {
     setPending(null);
     setNotice(null);
   }, [activeFolder]);
+  useEffect(() => {
+    if (autoFindEnabled) setNeedsAutoFindPrompt(false);
+  }, [autoFindEnabled]);
   useEffect(() => {
     if (pending && pending.item.rawCodeInput !== rawCodeInput) setPending(null);
   }, [pending, rawCodeInput]);
@@ -54,6 +67,107 @@ export function BulkQueueActions() {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
     noticeTimer.current = setTimeout(() => setNotice(null), 3500);
   }, []);
+
+  const handleOverviewScanClick = useCallback(() => {
+    if (isOverviewScanning || bulkScanCompleted) return;
+    if (inputFolders.length === 0) {
+      showNotice(tr("Hãy thêm thư mục khách vào hàng đợi trước.", "Add customer folders to the queue first."));
+      return;
+    }
+    if (unscannedCount === 0) {
+      showNotice(tr("Tất cả thư mục khách đã ở trong hàng đợi sẵn sàng.", "All customer folders are already queued."));
+      return;
+    }
+    if (!autoFindEnabled) {
+      setNeedsAutoFindPrompt(true);
+      return;
+    }
+    setNeedsAutoFindPrompt(false);
+    void runBulkOverviewScan();
+  }, [isOverviewScanning, bulkScanCompleted, inputFolders.length, unscannedCount, autoFindEnabled, showNotice, tr]);
+
+  const handleEnableAutoFindAndScan = useCallback(() => {
+    setNeedsAutoFindPrompt(false);
+    const currentActive = useAppStore.getState().selectedInputFolders[0] ?? null;
+    if (currentActive) {
+      // Prevent CenterPanel's single-customer Auto Find effect from racing with Overview Scan
+      autoFindService.setActiveTargetFolder(currentActive);
+    }
+    setAutoFindEnabled(true);
+    void runBulkOverviewScan();
+  }, [setAutoFindEnabled]);
+
+  const overviewScanButton =
+    !bulkScanCompleted && inputFolders.length > 0 ? (
+      <div className="flex flex-col gap-1.5">
+        {needsAutoFindPrompt && !autoFindEnabled && (
+          <div
+            role="status"
+            className="rounded-xl border border-primary/30 bg-primary/[0.06] px-3 py-2 flex flex-col gap-1.5 animate-slide-up"
+          >
+            <span className="text-xs font-medium text-foreground flex items-center gap-1.5">
+              <Zap size={13} strokeWidth={1.75} className="text-primary shrink-0" />
+              {tr("Cần bật Auto Find trước", "Auto Find required")}
+            </span>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              {tr(
+                "Quét tổng quan dùng Auto Find để tự động nạp mã từng khách từ Google Sheet rồi phân loại thư mục sẵn sàng và thư mục lỗi.",
+                "Overview scan uses Auto Find to fetch each customer's codes from Google Sheet and split ready vs error folders."
+              )}
+            </p>
+            <div className="flex items-center justify-end gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setNeedsAutoFindPrompt(false)}
+                className="h-7 px-2.5 rounded-md text-xs font-medium text-foreground hover:bg-foreground/[0.07] transition-colors cursor-pointer"
+              >
+                {tr("Đóng", "Close")}
+              </button>
+              <button
+                type="button"
+                onClick={handleEnableAutoFindAndScan}
+                className="btn-primary h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Zap size={11} strokeWidth={2} />
+                {tr("Bật Auto Find & Quét", "Enable & Scan")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={handleOverviewScanClick}
+          disabled={isOverviewScanning || unscannedCount === 0}
+          title={
+            unscannedCount === 0
+              ? tr("Tất cả thư mục khách đã sẵn sàng trong hàng đợi", "All customer folders are already queued")
+              : !autoFindEnabled
+                ? tr(
+                    "Bật Auto Find trước để Quét tổng quan toàn bộ thư mục khách",
+                    "Turn on Auto Find first to run Overview Scan across all customer folders"
+                  )
+                : tr(
+                    "Quét toàn bộ thư mục khách chưa lọc bằng Auto Find: thư mục không lỗi tự động vào hàng đợi (chấm xanh), thư mục có lỗi nhảy vào kiểm tra thủ công",
+                    "Scan all unqueued customer folders using Auto Find: error-free folders are auto-queued (green dot), error folders open for manual review"
+                  )
+          }
+          className="btn-macos w-full h-8.5 rounded-full text-xs font-medium flex justify-center items-center gap-1.5 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+        >
+          {isOverviewScanning ? (
+            <Loader2 size={13} className="animate-spin text-primary" />
+          ) : (
+            <Radar size={13} strokeWidth={1.75} className={autoFindEnabled ? "text-primary" : "text-muted-foreground"} />
+          )}
+          <span>{tr("Quét tổng quan", "Overview scan")}</span>
+          {unscannedCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-secondary text-[10.5px] font-medium text-muted-foreground tabular-nums">
+              {unscannedCount}
+            </span>
+          )}
+        </button>
+      </div>
+    ) : null;
 
   const canEnqueue =
     !bulkScanCompleted && !readyItem && !busy && !isAutoFinding && isScanFresh && (matchResult?.found_count ?? 0) > 0;
@@ -121,42 +235,51 @@ export function BulkQueueActions() {
   if (readyItem) {
     const codesEdited = readyItem.rawCodeInput !== rawCodeInput;
     return (
-      <div className="rounded-xl border border-success/30 bg-success/[0.06] px-3 py-2 flex flex-col gap-1.5 animate-fade-in">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-foreground flex items-center gap-1.5 min-w-0">
-            <span className="w-2 h-2 rounded-full bg-success shrink-0" />
-            <span className="truncate">
-              {tr(`Đã trong hàng đợi · ${readyItem.fileCount} file`, `Queued · ${readyItem.fileCount} files`)}
+      <div className="flex flex-col gap-1.5">
+        {overviewScanButton}
+        <div className="rounded-xl border border-success/30 bg-success/[0.06] px-3 py-2 flex flex-col gap-1.5 animate-fade-in">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-foreground flex items-center gap-1.5 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-success shrink-0" />
+              <span className="truncate">
+                {tr(`Đã trong hàng đợi · ${readyItem.fileCount} file`, `Queued · ${readyItem.fileCount} files`)}
+              </span>
             </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => activeFolder && removeBulkItem(activeFolder)}
-            className="h-6.5 px-2 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] inline-flex items-center gap-1 transition-colors shrink-0"
-            title={tr("Bỏ chấm xanh để quét lại khách này", "Remove the green dot to rescan this customer")}
-          >
-            <Undo2 size={12} strokeWidth={1.75} />
-            {tr("Bỏ khỏi hàng đợi", "Unqueue")}
-          </button>
+            <button
+              type="button"
+              onClick={() => activeFolder && removeBulkItem(activeFolder)}
+              className="h-6.5 px-2 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-foreground/[0.07] inline-flex items-center gap-1 transition-colors shrink-0"
+              title={tr("Bỏ chấm xanh để quét lại khách này", "Remove the green dot to rescan this customer")}
+            >
+              <Undo2 size={12} strokeWidth={1.75} />
+              {tr("Bỏ khỏi hàng đợi", "Unqueue")}
+            </button>
+          </div>
+          {codesEdited ? (
+            <span className="text-[11px] text-warning">
+              {tr(
+                "Mã đã sửa: bấm Quét file rồi Đưa vào hàng đợi lại để áp dụng.",
+                "Codes edited: press Scan, then queue again to apply."
+              )}
+            </span>
+          ) : readyItem.missingCount > 0 ? (
+            <span className="text-[11px] text-warning">
+              {tr(`Thiếu ${readyItem.missingCount} mã: ${readyItem.missingCodes.join(", ")}`, `${readyItem.missingCount} missing: ${readyItem.missingCodes.join(", ")}`)}
+            </span>
+          ) : null}
         </div>
-        {codesEdited ? (
-          <span className="text-[11px] text-warning">
-            {tr(
-              "Mã đã sửa: bấm Quét file rồi Đưa vào hàng đợi lại để áp dụng.",
-              "Codes edited: press Scan, then queue again to apply."
-            )}
-          </span>
-        ) : readyItem.missingCount > 0 ? (
-          <span className="text-[11px] text-warning">
-            {tr(`Thiếu ${readyItem.missingCount} mã: ${readyItem.missingCodes.join(", ")}`, `${readyItem.missingCount} missing: ${readyItem.missingCodes.join(", ")}`)}
-          </span>
-        ) : null}
+        {notice && (
+          <p role="status" className="text-[11px] text-warning text-center animate-fade-in">
+            {notice}
+          </p>
+        )}
       </div>
     );
   }
 
   return (
     <div className="flex flex-col gap-1.5">
+      {overviewScanButton}
       {pending && (
         <div
           role="alertdialog"

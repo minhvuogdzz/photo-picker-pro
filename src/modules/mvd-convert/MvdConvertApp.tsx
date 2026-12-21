@@ -8,6 +8,7 @@ import {
   type ReferencePhotoExifResult,
 } from "@/core/stores/useConvertStore";
 import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolder, pickFolders } from "@/core/services/folderDialogService";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -127,24 +128,20 @@ export default function MvdConvertApp() {
   }, []);
 
   const handleSelectInput = async () => {
-    const selected = await open({
-      directory: true,
+    const paths = await pickFolders({
       multiple: true,
       title: tr("Chọn thư mục đầu vào", "Select input folder(s)"),
     });
-    if (selected) {
-      const paths = Array.isArray(selected) ? selected : [selected];
+    if (paths && paths.length > 0) {
       store.addInputFolders(paths);
     }
   };
 
   const handleSelectOutput = async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
+    const selected = await pickFolder({
       title: tr("Chọn thư mục xuất ảnh", "Select output folder"),
     });
-    if (selected && typeof selected === "string") {
+    if (selected) {
       store.setOutputFolder(selected);
     }
   };

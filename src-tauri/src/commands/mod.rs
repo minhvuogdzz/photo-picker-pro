@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod copy;
+pub mod dialog;
 pub mod logger;
 pub mod matcher;
 pub mod parser;

@@ -11,7 +11,7 @@ import {
   CheckCircle2,
   Link2,
 } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolder } from "@/core/services/folderDialogService";
 import { useContactSheetStore } from "../stores/useContactSheetStore";
 import { driveResolverService } from "../services/driveResolverService";
 import { googleCredentialManager } from "../services/googleCredentialBridge";
@@ -71,12 +71,10 @@ export function DriveConfigModal({ onClose }: Props) {
 
   const handlePickLocalRoot = async () => {
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
+      const selected = await pickFolder({
         title: tr("Chọn thư mục gốc Google Drive Desktop (My Drive hoặc Shared Drive)", "Select Google Drive Desktop Root Folder (My Drive or Shared Drive)"),
       });
-      if (selected && typeof selected === "string") {
+      if (selected) {
         setLocalRoot(selected);
         setTestResult(null);
       }

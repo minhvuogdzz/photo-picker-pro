@@ -7,6 +7,7 @@ import { sheetFilterAutomationService } from "@/modules/contact-the-sheet/servic
 import { googleCredentialManager } from "@/modules/contact-the-sheet/services/googleCredentialBridge";
 import { autoFindService } from "@/modules/photo-picker/services/autoFindService";
 import { buildScanRequest } from "../scanner/hooks/useScanAndMatch";
+import { clearCachedOverviewError, hydrateOverviewErrorFolder } from "./bulkOverviewService";
 import {
   buildBulkReadyItem,
   buildBulkReportRows,
@@ -95,12 +96,15 @@ export async function checkActiveCustomerForQueue(): Promise<QueueCheck> {
 
 /** Stores the customer (green dot) and moves straight on to the next customer that still needs scanning. */
 export function commitBulkItem(item: BulkReadyItem): void {
+  clearCachedOverviewError(item.folderPath);
   const st = useAppStore.getState();
   st.enqueueBulkItem(item);
   const after = useAppStore.getState();
   const next = pickNextFolderToScan(after.inputFolders, after.bulkReadyItems, item.folderPath);
   if (next) {
-    after.selectSingleInputFolder(next);
+    if (!hydrateOverviewErrorFolder(next)) {
+      after.selectSingleInputFolder(next);
+    }
   }
 }
 

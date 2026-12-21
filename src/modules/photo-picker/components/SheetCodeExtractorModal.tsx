@@ -20,7 +20,7 @@ import {
   LogOut,
   Link,
 } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickFolder } from "@/core/services/folderDialogService";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useAppStore } from "@/core/stores/useAppStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
@@ -564,12 +564,10 @@ export function SheetCodeExtractorModal({ isOpen, onClose, initialTab = "extract
   // Handle picking custom folder from disk
   const handleBrowseFolder = async () => {
     try {
-      const selected = await open({
-        directory: true,
-        multiple: false,
+      const selected = await pickFolder({
         title: tr("Chọn thư mục chụp cần lấy mã ảnh", "Select photo folder to extract codes"),
       });
-      if (selected && typeof selected === "string") {
+      if (selected) {
         setSelectedFolder(selected);
         setCustomFolderName(getFolderName(selected));
         setUseCustomFolder(false);
