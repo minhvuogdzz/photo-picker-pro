@@ -365,8 +365,8 @@ export function BulkOverviewScanModal() {
                   )
                 : summary.readyCount > 0 && summary.errorCount > 0
                   ? tr(
-                      `Đưa ${summary.readyCount} thư mục vào hàng đợi (chấm xanh), sau đó tự động mở ${summary.errorCount} thư mục lỗi để bạn kiểm tra.`,
-                      `Queue ${summary.readyCount} ready folder(s) (green dot), then jump into ${summary.errorCount} error folder(s) for manual review.`
+                      `Đưa & gộp gọn ${summary.readyCount} thư mục sẵn sàng (chấm xanh), chỉ hiển thị ${summary.errorCount} thư mục lỗi để bạn kiểm tra.`,
+                      `Queue & collapse ${summary.readyCount} ready folder(s) (green dot), showing only ${summary.errorCount} error folder(s) for review.`
                     )
                   : summary.readyCount > 0
                     ? tr(

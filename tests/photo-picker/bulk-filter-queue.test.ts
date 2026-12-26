@@ -2,14 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { useAppStore, type SheetFilterContext } from "../../src/core/stores/useAppStore.ts";
 import {
+  DEFAULT_BULK_QUEUE_FILTER,
   buildBulkReadyItem,
   buildBulkReportRows,
   bulkReportTotals,
   countCopyableFiles,
+  filterBulkQueueFolders,
   findSameNameFolders,
   formatBulkReportText,
   orderedReadyItems,
   parseBulkSession,
+  pickNextFolderAfterRemoval,
   pickNextFolderToScan,
   serializeBulkSession,
   summarizeBulkQueue,
@@ -262,4 +265,104 @@ test("store: finishing a run trashes done customers and keeps failed ones marked
   assert.equal(s.ejectedCustomers[0].folderPath, "/f/A");
   assert.equal(s.ejectedCustomers[0].copyCount, 1);
   assert.equal(s.phase, "idle");
+});
+
+test("filterBulkQueueFolders filters Ready and Not-ready folders across all checkbox states", () => {
+  const queue = ["/q/R1", "/q/E1", "/q/R2", "/q/E2"];
+  const ready = {
+    "/q/R1": readyItem("/q/R1", ["1"]),
+    "/q/R2": readyItem("/q/R2", ["2"]),
+  };
+
+  assert.deepEqual(filterBulkQueueFolders(queue, ready, DEFAULT_BULK_QUEUE_FILTER), queue);
+  assert.deepEqual(
+    filterBulkQueueFolders(queue, ready, { showReady: true, showNotReady: false }),
+    ["/q/R1", "/q/R2"]
+  );
+  assert.deepEqual(
+    filterBulkQueueFolders(queue, ready, { showReady: false, showNotReady: true }),
+    ["/q/E1", "/q/E2"]
+  );
+  assert.deepEqual(
+    filterBulkQueueFolders(queue, ready, { showReady: false, showNotReady: false }),
+    []
+  );
+});
+
+test("pickNextFolderAfterRemoval advances to next unready folder instead of snapping to index 0", () => {
+  const queue = ["/q/R0", "/q/R1", "/q/E2", "/q/R3", "/q/E4", "/q/R5"];
+  const ready = {
+    "/q/R0": readyItem("/q/R0", ["1"]),
+    "/q/R1": readyItem("/q/R1", ["2"]),
+    "/q/R3": readyItem("/q/R3", ["3"]),
+    "/q/R5": readyItem("/q/R5", ["4"]),
+  };
+
+  // Bulk mode: removing E2 jumps forward to E4 (skips ready R0, R1, R3)
+  assert.equal(pickNextFolderAfterRemoval(queue, ready, "/q/E2", true), "/q/E4");
+
+  // Bulk mode: removing E4 wraps to E2 (still skips ready R0)
+  assert.equal(pickNextFolderAfterRemoval(queue, ready, "/q/E4", true), "/q/E2");
+
+  // Bulk mode when all remaining folders are ready: stays at neighbor (R3), not R0
+  const allOtherReady = { ...ready, "/q/E4": readyItem("/q/E4", ["5"]) };
+  assert.equal(pickNextFolderAfterRemoval(queue, allOtherReady, "/q/E2", true), "/q/R3");
+
+  // Multi mode: removing index 2 moves to index 3 (R3), never jumps back to index 0
+  assert.equal(pickNextFolderAfterRemoval(queue, {}, "/q/E2", false), "/q/R3");
+  // Multi mode: removing last item clamps to previous item (E4)
+  assert.equal(pickNextFolderAfterRemoval(queue, {}, "/q/R5", false), "/q/E4");
+  assert.equal(pickNextFolderAfterRemoval(["/only"], {}, "/only", true), null);
+});
+
+test("store: removing an active error folder in bulk mode advances to next unready folder, not index 0", () => {
+  const store = useAppStore.getState();
+  store.setPickerMode("bulk");
+  store.clearInputFolders();
+  store.addBatchInputFolders(["/b/R0", "/b/E1", "/b/R2", "/b/E3", "/b/R4"]);
+  useAppStore.getState().enqueueBulkItemsBatch([
+    readyItem("/b/R0", ["1"]),
+    readyItem("/b/R2", ["2"]),
+    readyItem("/b/R4", ["3"]),
+  ]);
+
+  // Focus E1 and remove it -> must jump straight to E3, NEVER back to R0
+  useAppStore.getState().selectSingleInputFolder("/b/E1");
+  useAppStore.getState().removeInputFolder("/b/E1");
+  assert.deepEqual(useAppStore.getState().selectedInputFolders, ["/b/E3"]);
+
+  // Remove the last unready folder E3 -> falls back to neighbor R4 and hydrates its ready data
+  useAppStore.getState().removeInputFolder("/b/E3");
+  const afterAllReady = useAppStore.getState();
+  assert.deepEqual(afterAllReady.selectedInputFolders, ["/b/R4"]);
+  assert.equal(afterAllReady.rawCodeInput, "3");
+  assert.equal(afterAllReady.bulkEditorSource, "/b/R4");
+  assert.equal(afterAllReady.phase, "matched");
+});
+
+test("store: bulkQueueFilter toggles cleanly and resets on clear/scan-complete", () => {
+  const store = useAppStore.getState();
+  store.setPickerMode("bulk");
+  store.clearInputFolders();
+  assert.deepEqual(useAppStore.getState().bulkQueueFilter, DEFAULT_BULK_QUEUE_FILTER);
+
+  store.addBatchInputFolders(["/flt/A", "/flt/B"]);
+  useAppStore.getState().enqueueBulkItem(readyItem("/flt/A", ["1"]));
+  useAppStore.getState().setBulkQueueFilter({ showReady: false, showNotReady: true });
+  assert.deepEqual(useAppStore.getState().bulkQueueFilter, { showReady: false, showNotReady: true });
+
+  // Finishing scan reveals ready folders again so user sees the locked list
+  useAppStore.getState().setBulkScanCompleted(true);
+  assert.deepEqual(useAppStore.getState().bulkQueueFilter, DEFAULT_BULK_QUEUE_FILTER);
+
+  // Adding a new unready folder while showNotReady is false re-enables showNotReady
+  useAppStore.getState().setBulkScanCompleted(false);
+  useAppStore.getState().setBulkQueueFilter({ showReady: true, showNotReady: false });
+  useAppStore.getState().addInputFolder("/flt/C");
+  assert.deepEqual(useAppStore.getState().bulkQueueFilter, { showReady: true, showNotReady: true });
+
+  // Clearing queue resets filter to default
+  useAppStore.getState().setBulkQueueFilter({ showReady: false, showNotReady: true });
+  useAppStore.getState().clearInputFolders();
+  assert.deepEqual(useAppStore.getState().bulkQueueFilter, DEFAULT_BULK_QUEUE_FILTER);
 });

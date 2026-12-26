@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { isQueuePickerMode, useAppStore } from "@/core/stores/useAppStore";
 import { useAuthStore } from "@/core/stores/useAuthStore";
 import { useSettingsStore } from "@/core/stores/useSettingsStore";
@@ -36,7 +36,11 @@ import { autoFindService } from "../services/autoFindService";
 import { FolderPreviewModal } from "./FolderPreviewModal";
 import { FoundPhotosPreviewModal } from "./FoundPhotosPreviewModal";
 import { analyzeCodeInputLines } from "../utils/codeLineHighlighter";
-import { summarizeBulkQueue } from "../features/bulk/bulkQueue";
+import {
+  DEFAULT_BULK_QUEUE_FILTER,
+  filterBulkQueueFolders,
+  summarizeBulkQueue,
+} from "../features/bulk/bulkQueue";
 import {
   clearCachedOverviewError,
   hydrateOverviewErrorFolder,
@@ -62,6 +66,8 @@ export function LeftPanel({
   const isQueueMode = isQueuePickerMode(pickerMode);
   const bulkReadyItems = useAppStore((s) => s.bulkReadyItems);
   const bulkOverviewErrors = useAppStore((s) => s.bulkOverviewErrors);
+  const bulkQueueFilter = useAppStore((s) => s.bulkQueueFilter);
+  const setBulkQueueFilter = useAppStore((s) => s.setBulkQueueFilter);
   const bulkScanCompleted = useAppStore((s) => s.bulkScanCompleted);
   const setBulkScanCompleted = useAppStore((s) => s.setBulkScanCompleted);
   const isBulkRunning = useAppStore(
@@ -97,6 +103,8 @@ export function LeftPanel({
     onCollapsedChange?.(val);
   };
   const [searchQuery, setSearchQuery] = useState("");
+  const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
+  const filterPopoverRef = useRef<HTMLDivElement>(null);
   const [copiedAll, setCopiedAll] = useState(false);
   const [previewFolder, setPreviewFolder] = useState<string | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
@@ -296,29 +304,71 @@ export function LeftPanel({
     }
   };
 
+  const bulkSummary = useMemo(
+    () => summarizeBulkQueue(inputFolders, bulkReadyItems),
+    [inputFolders, bulkReadyItems]
+  );
+
+  const notReadyCount = Math.max(0, inputFolders.length - bulkSummary.readyCount);
+  const isStatusFilterActive =
+    pickerMode === "bulk" && (!bulkQueueFilter.showReady || !bulkQueueFilter.showNotReady);
+
+  useEffect(() => {
+    if (pickerMode !== "bulk" || inputFolders.length === 0) {
+      setIsFilterMenuOpen(false);
+    }
+  }, [pickerMode, inputFolders.length]);
+
+  useEffect(() => {
+    if (!isFilterMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+        setIsFilterMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsFilterMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isFilterMenuOpen]);
+
   const filteredFolders = useMemo(() => {
-    if (!searchQuery.trim()) return inputFolders;
+    const baseFolders =
+      pickerMode === "bulk"
+        ? filterBulkQueueFolders(inputFolders, bulkReadyItems, bulkQueueFilter)
+        : inputFolders;
+
+    if (!searchQuery.trim()) return baseFolders;
     const q = searchQuery.toLowerCase().trim();
     const normQ = q.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-    return [...inputFolders].sort((a, b) => {
-      const nameA = getFolderName(a).toLowerCase();
-      const nameB = getFolderName(b).toLowerCase();
-      const normA = nameA.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const normB = nameB.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    return [...baseFolders]
+      .sort((a, b) => {
+        const nameA = getFolderName(a).toLowerCase();
+        const nameB = getFolderName(b).toLowerCase();
+        const normA = nameA.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        const normB = nameB.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-      const matchA = normA.includes(normQ);
-      const matchB = normB.includes(normQ);
+        const matchA = normA.includes(normQ);
+        const matchB = normB.includes(normQ);
 
-      if (matchA && !matchB) return -1;
-      if (!matchA && matchB) return 1;
-      return 0;
-    }).filter((f) => {
-      const name = getFolderName(f).toLowerCase();
-      const norm = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      return norm.includes(normQ) || f.toLowerCase().includes(q);
-    });
-  }, [inputFolders, searchQuery]);
+        if (matchA && !matchB) return -1;
+        if (!matchA && matchB) return 1;
+        return 0;
+      })
+      .filter((f) => {
+        const name = getFolderName(f).toLowerCase();
+        const norm = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        return norm.includes(normQ) || f.toLowerCase().includes(q);
+      });
+  }, [inputFolders, searchQuery, pickerMode, bulkReadyItems, bulkQueueFilter]);
 
   const batchMetaByPath = useMemo(() => {
     const map = new Map<string, (typeof batchCustomerFolders)[number]>();
@@ -328,11 +378,6 @@ export function LeftPanel({
     return map;
   }, [batchCustomerFolders]);
 
-  const bulkSummary = useMemo(
-    () => summarizeBulkQueue(inputFolders, bulkReadyItems),
-    [inputFolders, bulkReadyItems]
-  );
-
   // Keep the active customer in view when the queue moves on by itself (after "Đưa vào hàng đợi").
   const activeQueueFolder = selectedInputFolders[0];
   useEffect(() => {
@@ -341,7 +386,7 @@ export function LeftPanel({
       document.getElementById("active-customer-queue-item")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
     return () => cancelAnimationFrame(raf);
-  }, [isQueueMode, activeQueueFolder]);
+  }, [isQueueMode, activeQueueFolder, bulkQueueFilter]);
 
   const isFavorite = (folder: string) => favoriteFolders.includes(folder);
 
@@ -469,17 +514,21 @@ export function LeftPanel({
 
       {/* SECTION 1: Input Folders & Batch Customer Queue */}
       <div
-        className={`flex flex-col flex-shrink-0 transition-all duration-300 bg-card border border-border shadow-sm rounded-2xl overflow-hidden ${
+        className={`relative flex flex-col flex-shrink-0 transition-all duration-300 bg-card border border-border shadow-sm rounded-2xl overflow-visible ${
+          isFilterMenuOpen ? "z-30" : ""
+        } ${
           isQueueMode ? "max-h-[50%]" : "max-h-[35%]"
         }`}
       >
         {/* Header */}
-        <div className="h-10 px-3 flex justify-between items-center border-b border-border">
+        <div className="h-10 px-3 flex justify-between items-center border-b border-border rounded-t-2xl">
           <span className="flex items-center gap-2 text-sm font-semibold text-foreground tracking-tight">
             <FolderOpen size={14} strokeWidth={1.75} className="text-primary shrink-0" />
             <span>{isQueueMode ? tr("Hàng đợi khách", "Customer Queue") : t("input_folders")}</span>
             <span className="px-1.5 py-0.5 rounded-full bg-secondary text-[11px] font-medium text-muted-foreground tabular-nums">
-              {inputFolders.length}
+              {isStatusFilterActive && !searchQuery.trim()
+                ? `${filteredFolders.length}/${inputFolders.length}`
+                : inputFolders.length}
             </span>
           </span>
 
@@ -592,28 +641,124 @@ export function LeftPanel({
             ))}
           </div>
 
-          {/* Search Input in Multi Mode */}
+          {/* Search Input + Bulk Status Filter in Queue Mode */}
           {isQueueMode && inputFolders.length > 0 && (
-            <div className="relative mt-2">
-              <Search
-                size={12}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
-              <input
-                type="text"
-                placeholder={tr("Tìm tên khách cần lọc trước...", "Search customer name...")}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full h-7.5 pl-7 pr-7 text-xs rounded-lg bg-input border border-border text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/25"
-              />
-              {searchQuery && (
-                <button aria-label={tr("Xoá", "Clear")}
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                >
-                  <XCircle size={12} />
-                </button>
+            <div className="@container flex items-center gap-1.5 mt-2">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  size={12}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
+                />
+                <input
+                  type="text"
+                  placeholder={tr("Tìm tên khách cần lọc trước...", "Search customer name...")}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full h-7.5 pl-7 pr-7 text-xs rounded-lg bg-input border border-border text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:border-primary focus-visible:ring-2 focus-visible:ring-primary/25"
+                />
+                {searchQuery && (
+                  <button
+                    aria-label={tr("Xoá", "Clear")}
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    <XCircle size={12} />
+                  </button>
+                )}
+              </div>
+
+              {pickerMode === "bulk" && (
+                <div ref={filterPopoverRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-haspopup="true"
+                    aria-expanded={isFilterMenuOpen}
+                    aria-label={tr("Bộ lọc trạng thái hàng đợi", "Queue status filter")}
+                    title={tr("Lọc thư mục Đã sẵn sàng / Chưa sẵn sàng", "Filter Ready / Not ready folders")}
+                    onClick={() => setIsFilterMenuOpen((open) => !open)}
+                    className={`h-7.5 px-2 rounded-lg text-xs font-medium inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                      isStatusFilterActive
+                        ? "bg-primary/12 border-primary/40 text-primary"
+                        : "bg-input border-border text-muted-foreground hover:text-foreground hover:border-border-strong"
+                    }`}
+                  >
+                    <Filter size={12} strokeWidth={1.75} className="shrink-0" />
+                    <span className="hidden @[220px]:inline">{tr("Lọc", "Filter")}</span>
+                    {isStatusFilterActive && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+                    )}
+                  </button>
+
+                  {isFilterMenuOpen && (
+                    <div
+                      role="group"
+                      aria-label={tr("Lọc danh sách thư mục khách", "Filter customer folders")}
+                      className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-xl bg-card border border-border shadow-xl p-2 flex flex-col gap-1 animate-fade-in"
+                    >
+                      <div className="flex items-center justify-between px-1.5 pb-1 border-b border-border/60">
+                        <span className="text-[11px] font-semibold text-foreground/85">
+                          {tr("Hiển thị thư mục", "Show folders")}
+                        </span>
+                        {isStatusFilterActive && (
+                          <button
+                            type="button"
+                            onClick={() => setBulkQueueFilter(DEFAULT_BULK_QUEUE_FILTER)}
+                            className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                          >
+                            {tr("Hiện tất cả", "Show all")}
+                          </button>
+                        )}
+                      </div>
+
+                      <label className="flex items-center justify-between gap-2 px-1.5 py-1.5 rounded-lg hover:bg-foreground/[0.05] cursor-pointer select-none transition-colors">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={bulkQueueFilter.showReady}
+                            onChange={(e) =>
+                              setBulkQueueFilter({
+                                ...bulkQueueFilter,
+                                showReady: e.target.checked,
+                              })
+                            }
+                            className="rounded border-border text-primary focus:ring-primary/40 cursor-pointer w-3.5 h-3.5 shrink-0"
+                          />
+                          <span className="w-2 h-2 rounded-full bg-success shrink-0" />
+                          <span className="text-xs text-foreground truncate">
+                            {tr("Đã sẵn sàng", "Ready")}
+                          </span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-secondary text-[10.5px] font-medium text-muted-foreground tabular-nums shrink-0">
+                          {bulkSummary.readyCount}
+                        </span>
+                      </label>
+
+                      <label className="flex items-center justify-between gap-2 px-1.5 py-1.5 rounded-lg hover:bg-foreground/[0.05] cursor-pointer select-none transition-colors">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={bulkQueueFilter.showNotReady}
+                            onChange={(e) =>
+                              setBulkQueueFilter({
+                                ...bulkQueueFilter,
+                                showNotReady: e.target.checked,
+                              })
+                            }
+                            className="rounded border-border text-primary focus:ring-primary/40 cursor-pointer w-3.5 h-3.5 shrink-0"
+                          />
+                          <span className="w-2 h-2 rounded-full bg-warning shrink-0" />
+                          <span className="text-xs text-foreground truncate">
+                            {tr("Chưa sẵn sàng", "Not ready")}
+                          </span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-secondary text-[10.5px] font-medium text-muted-foreground tabular-nums shrink-0">
+                          {notReadyCount}
+                        </span>
+                      </label>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -626,7 +771,9 @@ export function LeftPanel({
             setActiveDropZone("input");
           }}
           onDragLeave={() => setActiveDropZone(null)}
-          className={`flex-1 overflow-y-auto p-2 space-y-1 transition-all ${
+          className={`flex-1 min-h-0 overflow-y-auto p-2 space-y-1 transition-all ${
+            pickerMode === "bulk" && inputFolders.length > 0 ? "" : "rounded-b-2xl"
+          } ${
             isDragging ? "bg-primary/5 ring-1 ring-primary/30 ring-inset" : ""
           }`}
           style={{
@@ -690,7 +837,128 @@ export function LeftPanel({
             })
           ) : (
             // Multi Customer Batch Queue View
-            filteredFolders.map((folder) => {
+            <>
+              {/* Collapsed Ready Group Summary Banner (when Ready folders are folded out of view) */}
+              {pickerMode === "bulk" &&
+                !bulkQueueFilter.showReady &&
+                bulkSummary.readyCount > 0 &&
+                notReadyCount > 0 && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-success/[0.08] border border-success/25 text-xs">
+                  <span className="flex items-center gap-1.5 min-w-0 text-foreground/90 font-medium">
+                    <span className="w-2 h-2 rounded-full bg-success shrink-0 shadow-[0_0_0_2px_rgba(52,199,89,0.2)]" />
+                    <span className="truncate tabular-nums">
+                      {tr(
+                        `Đã gộp ${bulkSummary.readyCount} khách sẵn sàng`,
+                        `${bulkSummary.readyCount} ready folders collapsed`
+                      )}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBulkQueueFilter({ ...bulkQueueFilter, showReady: true })
+                    }
+                    className="text-[11px] font-medium text-primary hover:underline shrink-0 cursor-pointer"
+                  >
+                    {tr("Mở xem", "Show")}
+                  </button>
+                </div>
+              )}
+
+              {filteredFolders.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-5 px-3 text-center border border-dashed border-border rounded-lg gap-1.5">
+                  {pickerMode === "bulk" &&
+                  !bulkQueueFilter.showReady &&
+                  !bulkQueueFilter.showNotReady ? (
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        {tr("Chưa chọn trạng thái nào trong bộ lọc", "No filter option selected")}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setBulkQueueFilter(DEFAULT_BULK_QUEUE_FILTER)}
+                        className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                      >
+                        {tr("Hiện tất cả", "Show all")}
+                      </button>
+                    </>
+                  ) : searchQuery.trim() ? (
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        {isStatusFilterActive
+                          ? tr(
+                              "Không tìm thấy khách nào trong bộ lọc hiện tại",
+                              "No matching customers in current filter"
+                            )
+                          : tr("Không tìm thấy khách nào phù hợp", "No matching customers found")}
+                      </p>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery("")}
+                          className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                        >
+                          {tr("Xoá tìm kiếm", "Clear search")}
+                        </button>
+                        {isStatusFilterActive && (
+                          <button
+                            type="button"
+                            onClick={() => setBulkQueueFilter(DEFAULT_BULK_QUEUE_FILTER)}
+                            className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                          >
+                            {tr("Hiện tất cả", "Show all")}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : pickerMode === "bulk" &&
+                    !bulkQueueFilter.showReady &&
+                    bulkQueueFilter.showNotReady &&
+                    notReadyCount === 0 ? (
+                    <>
+                      <CheckCircle size={18} strokeWidth={1.75} className="text-success" />
+                      <p className="text-xs font-medium text-foreground">
+                        {tr(
+                          `Tất cả ${bulkSummary.readyCount} khách đã sẵn sàng!`,
+                          `All ${bulkSummary.readyCount} customers are ready!`
+                        )}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        {tr(
+                          "Bấm Hoàn tất quét bên dưới để bắt đầu lọc tất cả.",
+                          "Click Finish scanning below to filter all."
+                        )}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkQueueFilter({ ...bulkQueueFilter, showReady: true })
+                        }
+                        className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                      >
+                        {tr("Mở xem danh sách sẵn sàng", "Show ready folders")}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        {tr(
+                          "Chưa có khách nào ở trạng thái đã chọn",
+                          "No customers in the selected status"
+                        )}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setBulkQueueFilter(DEFAULT_BULK_QUEUE_FILTER)}
+                        className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                      >
+                        {tr("Hiện tất cả", "Show all")}
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                filteredFolders.map((folder) => {
               const isSelected = selectedInputFolders.includes(folder);
               const folderName = getFolderName(folder);
               const batchMeta = batchMetaByPath.get(folder);
@@ -815,8 +1083,16 @@ export function LeftPanel({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      const wasActive = selectedInputFolders[0] === folder;
                       clearCachedOverviewError(folder);
                       removeInputFolder(folder);
+                      if (wasActive && pickerMode === "bulk") {
+                        const updated = useAppStore.getState();
+                        const nextFolder = updated.selectedInputFolders[0];
+                        if (nextFolder && !updated.bulkReadyItems[nextFolder]) {
+                          hydrateOverviewErrorFolder(nextFolder);
+                        }
+                      }
                     }}
                     className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-all cursor-pointer shrink-0"
                     title={tr("Xoá khách này khỏi hàng đợi", "Remove customer from queue")} aria-label={tr("Xoá khách này khỏi hàng đợi", "Remove customer from queue")}
@@ -826,6 +1102,8 @@ export function LeftPanel({
                 </div>
               );
             })
+              )}
+            </>
           )}
 
           {/* Favorite folders section */}
@@ -860,7 +1138,7 @@ export function LeftPanel({
 
         {/* Lọc hàng loạt: ready count + "Hoàn tất quét" at the foot of the queue */}
         {pickerMode === "bulk" && inputFolders.length > 0 && (
-          <div id="bulk-queue-footer" className="shrink-0 border-t border-border px-2.5 py-2 flex flex-col gap-1.5">
+          <div id="bulk-queue-footer" className="shrink-0 border-t border-border px-2.5 py-2 flex flex-col gap-1.5 rounded-b-2xl">
             <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
               <span className="flex items-center gap-1.5 min-w-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />

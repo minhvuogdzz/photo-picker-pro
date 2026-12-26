@@ -4,7 +4,7 @@ import { trText } from "../../../../core/lib/i18n.ts";
 import type { CustomerCode, MatchResult, PhotoFile, ScanResult } from "@/core/types";
 import { autoFindService } from "@/modules/photo-picker/services/autoFindService";
 import { buildScanRequest, recallScan, rememberScan } from "../scanner/hooks/useScanAndMatch";
-import { folderBaseName } from "./bulkQueue";
+import { DEFAULT_BULK_QUEUE_FILTER, folderBaseName } from "./bulkQueue";
 import {
   buildOverviewFailureItem,
   buildOverviewPlan,
@@ -413,6 +413,17 @@ export function executeBulkOverviewPlan(): void {
   }
   st.setBulkOverviewErrors(plan.errorBadges);
   st.setBulkOverviewScan(null);
+
+  // Auto-collapse ready folders so the user only sees folders that still need attention,
+  // while keeping Ready folders accessible anytime via the collapsed bar or Filter checkboxes.
+  const updated = useAppStore.getState();
+  const hasReady = updated.inputFolders.some((f) => Boolean(updated.bulkReadyItems[f]));
+  const hasUnready = updated.inputFolders.some((f) => !updated.bulkReadyItems[f]);
+  if (hasReady && hasUnready) {
+    updated.setBulkQueueFilter({ showReady: false, showNotReady: true });
+  } else {
+    updated.setBulkQueueFilter(DEFAULT_BULK_QUEUE_FILTER);
+  }
 
   if (plan.firstErrorItem) {
     const hydrated = hydrateOverviewErrorFolder(plan.firstErrorItem.folderPath);

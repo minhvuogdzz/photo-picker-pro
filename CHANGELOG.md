@@ -2,6 +2,18 @@
 
 Tất cả các bản phát hành của **DH Studio Pro** (phát triển & thuộc sở hữu bản quyền của **Devhouse Software**) đều được ghi lại chi tiết tại đây. Mỗi bản cập nhật đều mang sứ mệnh nâng cao hiệu năng, ổn định hệ thống và mang lại trải nghiệm tối ưu nhất cho Studio & Photographer.
 
+## [v4.3.2] - 2026-12-26
+
+**Photo Picker Pro: Bộ lọc hàng loạt (Đã sẵn sàng / Chưa sẵn sàng), gộp gọn sau Quét tổng quan & chuyển khách liền mạch**
+
+- **Bộ lọc trạng thái hàng đợi (chế độ Hàng loạt):** Thêm nút **Lọc** ngay cạnh ô tìm kiếm bên cột input với 2 lựa chọn checkbox **Đã sẵn sàng** và **Chưa sẵn sàng** (kèm số lượng từng nhóm).
+- **Tự động đóng gộp khách sẵn sàng sau Quét tổng quan:** Sau khi bấm **Bắt đầu kế hoạch**, các thư mục không có lỗi được gộp gọn thành một thanh tóm tắt ở đầu danh sách (`Đã gộp N khách sẵn sàng · Mở xem`) để bạn chỉ tập trung rà soát những khách đang gặp lỗi; khi bấm **Hoàn tất quét** danh sách tự mở đầy đủ để sẵn sàng lọc tất cả.
+- **Sửa lỗi nhảy ngược về thư mục đầu tiên:** Khi kiểm tra xong, bỏ qua (**Bỏ qua sang khách tiếp**) hoặc xoá thư mục lỗi trong hàng đợi, ứng dụng tự động chuyển tiếp sang **thư mục chưa sẵn sàng kế tiếp** (nạp ngay kết quả Quét tổng quan nếu có) thay vì quay lại thư mục đầu tiên, đồng thời bảo vệ dữ liệu của các khách đã sẵn sàng (chấm xanh).
+
+*(EN Highlights: Adds a Ready / Not ready checkbox filter next to the Bulk queue search bar in Photo Picker Pro. After Overview Scan -> "Start plan", error-free ready folders automatically collapse into a compact summary bar at the top of the queue so you can focus exclusively on folders needing manual review. Fixes queue selection snapping back to folder #1 when skipping or removing error folders — selection now advances seamlessly to the next unready folder and preserves already-ready items.)*
+
+---
+
 ## [v4.3.1] - 2026-12-21
 
 **Photo Picker Pro: Quét tổng quan hàng loạt, chọn thư mục siêu mượt & chuẩn hoá nháy đỏ sai mã**

@@ -18,11 +18,45 @@ export interface VersionReleaseNote {
 
 export const RECENT_7_VERSIONS: VersionReleaseNote[] = [
   {
+    version: "v4.3.2",
+    date: "2026-12-26",
+    title: "Photo Picker Pro: Bộ lọc hàng loạt (Đã sẵn sàng / Chưa sẵn sàng), gộp gọn sau Quét tổng quan & chuyển khách liền mạch",
+    titleEn: "Photo Picker Pro: Bulk queue status filter (Ready / Not ready), auto-collapse after Overview Scan & seamless next-customer navigation",
+    isCurrent: true,
+    sections: [
+      {
+        title: "Bộ lọc trạng thái hàng đợi & tự động gộp gọn khách sẵn sàng",
+        titleEn: "Queue status filter checkboxes & auto-collapsed Ready folders",
+        type: "feature",
+        items: [
+          "Thêm nút Bộ lọc ngay cạnh ô tìm kiếm ở cột input khi dùng chế độ Lọc hàng loạt với 2 lựa chọn checkbox: \"Đã sẵn sàng\" và \"Chưa sẵn sàng\" kèm số lượng từng nhóm.",
+          "Sau khi chạy Quét tổng quan và bấm \"Bắt đầu kế hoạch\", toàn bộ thư mục không gặp lỗi tự động được đóng gộp gọn thành một thanh tóm tắt ở đầu danh sách (có nút Mở xem khi cần), giúp bạn tập trung kiểm tra các thư mục đang có vấn đề.",
+        ],
+        itemsEn: [
+          "Added a Filter button next to the queue search bar in Bulk mode with two checkbox options — \"Ready\" and \"Not ready\" — showing live counts for each group.",
+          "After Overview Scan -> \"Start plan\", all error-free ready folders automatically collapse into a compact summary bar at the top of the queue (expandable anytime via Show), letting you focus strictly on folders that need review.",
+        ],
+      },
+      {
+        title: "Chuyển sang thư mục lỗi kế tiếp, không còn nhảy về thư mục đầu tiên",
+        titleEn: "Advance straight to the next folder instead of jumping back to folder #1",
+        type: "fix",
+        items: [
+          "Khi kiểm tra xong, bỏ qua hoặc xoá một thư mục khách lỗi trong hàng đợi, ứng dụng tự động chuyển sang thư mục chưa sẵn sàng kế tiếp thay vì quay lại thư mục đầu tiên của danh sách.",
+          "Tự động nạp ngay kết quả đã quét từ Quét tổng quan cho thư mục lỗi kế tiếp và tuyệt đối không ghi đè mã của những khách đã có chấm xanh sẵn sàng.",
+        ],
+        itemsEn: [
+          "After finishing, skipping, or removing an error customer in the queue, the app advances directly to the next unready folder instead of snapping back to the very first folder.",
+          "Instantly hydrates cached Overview Scan results for the next error folder and never overwrites or re-runs Auto Find on customers already marked Ready.",
+        ],
+      },
+    ],
+  },
+  {
     version: "v4.3.1",
     date: "2026-12-21",
     title: "Photo Picker Pro: Quét tổng quan hàng loạt, chọn thư mục siêu mượt & chuẩn hoá nháy đỏ sai mã",
     titleEn: "Photo Picker Pro: Bulk Overview Scan, instant non-blocking folder picker & accurate missing-code highlights",
-    isCurrent: true,
     sections: [
       {
         title: "Quét tổng quan trong Lọc hàng loạt",

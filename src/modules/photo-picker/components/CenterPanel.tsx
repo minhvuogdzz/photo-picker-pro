@@ -28,6 +28,10 @@ import { usePersistentOpen } from "./CollapsibleSection";
 import { autoFindService } from "../services/autoFindService";
 import { buildScanRequest, useScanAndMatch } from "../features/scanner/hooks/useScanAndMatch";
 import { analyzeCodeInputLines } from "../utils/codeLineHighlighter";
+import {
+  clearCachedOverviewError,
+  hydrateOverviewErrorFolder,
+} from "../features/bulk/bulkOverviewService";
 
 export {
   isCommandToken,
@@ -314,14 +318,28 @@ export function CenterPanel() {
         folderName,
         copyCount: 0,
       });
+      clearCachedOverviewError(activeFolder);
       store.removeInputFolder(activeFolder);
-      store.setAutoFindStatus(null);
-      store.setPhase("idle");
-      store.setRawCodeInput("");
-      store.setParsedCodes([]);
 
       const updatedStore = useAppStore.getState();
       const nextFolder = updatedStore.selectedInputFolders[0] || updatedStore.inputFolders[0];
+
+      if (updatedStore.pickerMode === "bulk") {
+        // Never overwrite an already-ready (green dot) customer's codes or re-fetch a cached overview error.
+        if (!nextFolder || updatedStore.bulkReadyItems[nextFolder]) {
+          autoFindService.resetActiveTarget();
+          return;
+        }
+        if (hydrateOverviewErrorFolder(nextFolder)) {
+          return;
+        }
+      }
+
+      updatedStore.setAutoFindStatus(null);
+      updatedStore.setPhase("idle");
+      updatedStore.setRawCodeInput("");
+      updatedStore.setParsedCodes([]);
+
       if (nextFolder) {
         const nextName = nextFolder.split(/[/\\]+/).filter(Boolean).pop() || nextFolder;
         void autoFindService.fetchAndApplyCodesForCustomer(nextFolder, nextName);

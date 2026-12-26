@@ -11,6 +11,7 @@ import type {
   CustomerFolderItem,
 } from "@/core/types";
 import type {
+  BulkQueueFilter,
   BulkReadyItem,
   BulkReadyMap,
   BulkReport,
@@ -23,8 +24,11 @@ import type {
 } from "../../modules/photo-picker/features/bulk/bulkOverview.ts";
 import {
   BULK_SESSION_STORAGE_KEY,
+  DEFAULT_BULK_QUEUE_FILTER,
   folderBaseName,
   parseBulkSession,
+  pickNextFolderAfterRemoval,
+  pickNextFolderToScan,
   serializeBulkSession,
 } from "../../modules/photo-picker/features/bulk/bulkQueue.ts";
 
@@ -182,6 +186,8 @@ interface AppState {
   readonly bulkReport: BulkReport | null;
   readonly bulkOverviewScan: BulkOverviewScanState | null;
   readonly bulkOverviewErrors: Readonly<Record<string, BulkOverviewErrorBadge>>;
+  /** Status checkbox filter for Bulk queue ("Đã sẵn sàng" / "Chưa sẵn sàng"). */
+  readonly bulkQueueFilter: BulkQueueFilter;
   enqueueBulkItem: (item: BulkReadyItem) => void;
   enqueueBulkItemsBatch: (items: readonly BulkReadyItem[]) => void;
   removeBulkItem: (folder: string) => void;
@@ -190,6 +196,7 @@ interface AppState {
   setBulkReport: (report: BulkReport | null) => void;
   setBulkOverviewScan: (scan: BulkOverviewScanState | null) => void;
   setBulkOverviewErrors: (errors: Readonly<Record<string, BulkOverviewErrorBadge>>) => void;
+  setBulkQueueFilter: (filter: BulkQueueFilter) => void;
   clearBulkOverviewError: (folderPath: string) => void;
   hydrateBulkCustomerWorkspace: (payload: {
     readonly folderPath: string;
@@ -300,9 +307,10 @@ const loadStoredBulkState = (mode: PickerMode) => {
     const session = parseBulkSession(localStorage.getItem(BULK_SESSION_STORAGE_KEY));
     if (!session || session.folders.length === 0) return empty;
     const paths = session.folders.map((f) => f.folder_path);
+    const initialActive = pickNextFolderToScan(paths, session.ready, null) ?? paths[0];
     return {
       inputFolders: paths,
-      selectedInputFolders: [paths[0]],
+      selectedInputFolders: [initialActive],
       batchCustomerFolders: [...session.folders],
       bulkReadyItems: session.ready,
       bulkScanCompleted: session.scanCompleted,
@@ -344,6 +352,7 @@ const initialState = {
   bulkReport: null as BulkReport | null,
   bulkOverviewScan: null as BulkOverviewScanState | null,
   bulkOverviewErrors: EMPTY_BULK_OVERVIEW_ERRORS,
+  bulkQueueFilter: DEFAULT_BULK_QUEUE_FILTER,
   dontAskRemoveCompleted: loadStoredDontAsk(),
   completedCustomerPendingRemoval: null as { folderPath: string; folderName: string } | null,
   rawCodeInput: "",
@@ -539,10 +548,14 @@ export const useAppStore = create<AppState>((set) => ({
         const nextInputFolders = [...state.inputFolders, folder];
         const nextBatchFolders = [...state.batchCustomerFolders, newItem];
         const nextSelected = state.selectedInputFolders.length > 0 ? state.selectedInputFolders : [folder];
+        const nextFilter = state.bulkQueueFilter.showNotReady
+          ? state.bulkQueueFilter
+          : { ...state.bulkQueueFilter, showNotReady: true };
         return {
           inputFolders: nextInputFolders,
           batchCustomerFolders: nextBatchFolders,
           selectedInputFolders: nextSelected,
+          bulkQueueFilter: nextFilter,
         };
       }
     }),
@@ -586,12 +599,20 @@ export const useAppStore = create<AppState>((set) => ({
         localStorage.setItem("mvd_picker_auto_find", "false");
       } catch {}
 
+      const nextFilter =
+        Object.keys(state.bulkReadyItems).length === 0
+          ? DEFAULT_BULK_QUEUE_FILTER
+          : state.bulkQueueFilter.showNotReady
+            ? state.bulkQueueFilter
+            : { ...state.bulkQueueFilter, showNotReady: true };
+
       return {
         inputFolders: nextInputFolders,
         batchCustomerFolders: nextBatchFolders,
         selectedInputFolders: nextSelected,
         autoFindEnabled: false,
         autoFindStatus: null,
+        bulkQueueFilter: nextFilter,
       };
     }),
 
@@ -642,43 +663,77 @@ export const useAppStore = create<AppState>((set) => ({
         (state.selectedInputFolders.length === 0 && state.inputFolders[0] === folder);
       const nextInputFolders = state.inputFolders.filter((f) => f !== folder);
       const nextBatchFolders = state.batchCustomerFolders.filter((f) => f.folder_path !== folder);
-      let nextSelected = state.selectedInputFolders.filter((f) => f !== folder);
-      if (nextSelected.length === 0 && nextInputFolders.length > 0) {
-        nextSelected = [nextInputFolders[0]];
-      }
-      let bulkPatch = {};
+
+      let nextReady = state.bulkReadyItems;
+      let bulkPatch: Partial<AppState> = {};
       if (state.bulkReadyItems[folder]) {
         const { [folder]: _removed, ...rest } = state.bulkReadyItems;
+        nextReady = rest;
         bulkPatch = {
           bulkReadyItems: rest,
           bulkScanCompleted: state.bulkScanCompleted && Object.keys(rest).length > 0,
         };
       }
-      let overviewErrorPatch = {};
+
+      let nextSelected = state.selectedInputFolders.filter((f) => f !== folder);
+      if (nextSelected.length === 0 && nextInputFolders.length > 0) {
+        const next = pickNextFolderAfterRemoval(
+          state.inputFolders,
+          nextReady,
+          folder,
+          state.pickerMode === "bulk"
+        );
+        nextSelected = next ? [next] : [];
+      }
+
+      let overviewErrorPatch: Partial<AppState> = {};
       if (state.bulkOverviewErrors[folder]) {
         const { [folder]: _removedErr, ...restErr } = state.bulkOverviewErrors;
         overviewErrorPatch = { bulkOverviewErrors: restErr };
       }
+
+      let workspacePatch: Partial<AppState> = {};
+      if (wasSelected) {
+        const nextFolder = nextSelected[0];
+        const nextReadyItem =
+          state.pickerMode === "bulk" && nextFolder ? nextReady[nextFolder] : undefined;
+        if (nextReadyItem) {
+          workspacePatch = {
+            scannedFiles: [],
+            lastScanSignature: null,
+            copyResult: null,
+            rawCodeInput: nextReadyItem.rawCodeInput,
+            parsedCodes: [],
+            matchResult: nextReadyItem.matchResult,
+            sheetFilterContext: nextReadyItem.sheetFilterContext,
+            autoFindStatus: null,
+            phase: (nextReadyItem.matchResult ? "matched" : "idle") as AppPhase,
+            bulkEditorSource: nextFolder,
+            codeLineFocusRequest: null,
+          };
+        } else {
+          workspacePatch = {
+            bulkEditorSource: null,
+            scannedFiles: [],
+            lastScanSignature: null,
+            matchResult: null,
+            copyResult: null,
+            rawCodeInput: "",
+            parsedCodes: [],
+            autoFindStatus: null,
+            sheetFilterContext: null,
+            phase: "idle" as AppPhase,
+          };
+        }
+      }
+
       return {
         inputFolders: nextInputFolders,
         batchCustomerFolders: nextBatchFolders,
         selectedInputFolders: nextSelected,
         ...bulkPatch,
         ...overviewErrorPatch,
-        ...(wasSelected ? { bulkEditorSource: null } : {}),
-        ...(wasSelected
-          ? {
-              scannedFiles: [],
-              lastScanSignature: null,
-              matchResult: null,
-              copyResult: null,
-              rawCodeInput: "",
-              parsedCodes: [],
-              autoFindStatus: null,
-              sheetFilterContext: null,
-              phase: "idle" as AppPhase,
-            }
-          : {}),
+        ...workspacePatch,
       };
     }),
 
@@ -701,6 +756,7 @@ export const useAppStore = create<AppState>((set) => ({
       bulkEditorSource: null,
       bulkOverviewScan: null,
       bulkOverviewErrors: EMPTY_BULK_OVERVIEW_ERRORS,
+      bulkQueueFilter: DEFAULT_BULK_QUEUE_FILTER,
     }),
 
   enqueueBulkItem: (item) =>
@@ -744,11 +800,16 @@ export const useAppStore = create<AppState>((set) => ({
       };
     }),
 
-  setBulkScanCompleted: (val) => set({ bulkScanCompleted: val }),
+  setBulkScanCompleted: (val) =>
+    set((state) => ({
+      bulkScanCompleted: val,
+      ...(val ? { bulkQueueFilter: DEFAULT_BULK_QUEUE_FILTER } : { bulkQueueFilter: state.bulkQueueFilter }),
+    })),
   setBulkRun: (run) => set({ bulkRun: run }),
   setBulkReport: (report) => set({ bulkReport: report }),
   setBulkOverviewScan: (scan) => set({ bulkOverviewScan: scan }),
   setBulkOverviewErrors: (errors) => set({ bulkOverviewErrors: errors }),
+  setBulkQueueFilter: (filter) => set({ bulkQueueFilter: filter }),
   clearBulkOverviewError: (folderPath) =>
     set((state) => {
       if (!state.bulkOverviewErrors[folderPath]) return state;
@@ -807,6 +868,7 @@ export const useAppStore = create<AppState>((set) => ({
         selectedInputFolders: nextActive ? [nextActive] : [],
         bulkReadyItems: nextReady,
         bulkOverviewErrors: EMPTY_BULK_OVERVIEW_ERRORS,
+        bulkQueueFilter: DEFAULT_BULK_QUEUE_FILTER,
         bulkScanCompleted: state.bulkScanCompleted && Object.keys(nextReady).length > 0,
         bulkEditorSource: null,
         ejectedCustomers: [

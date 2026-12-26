@@ -43,6 +43,16 @@ export interface BulkReadyItem {
 
 export type BulkReadyMap = Readonly<Record<string, BulkReadyItem>>;
 
+export interface BulkQueueFilter {
+  readonly showReady: boolean;
+  readonly showNotReady: boolean;
+}
+
+export const DEFAULT_BULK_QUEUE_FILTER: BulkQueueFilter = {
+  showReady: true,
+  showNotReady: true,
+};
+
 /** Live progress of a bulk run, counted in files and in customer folders. */
 export interface BulkRunProgress {
   readonly stage: "preparing" | "copying";
@@ -184,6 +194,44 @@ export function pickNextFolderToScan(
     if (folder !== current && !ready[folder]) return folder;
   }
   return null;
+}
+
+/**
+ * Picks the next customer to focus after `removedFolder` is deleted or skipped from `queue`.
+ * - In Bulk mode: jumps straight to the next unready folder after `removedFolder`'s position
+ *   instead of snapping back to index 0 (which is usually an already-ready folder).
+ * - In Queue (multi) mode, or when every remaining folder is ready: stays at the folder
+ *   immediately after the removed position (clamped to the last item).
+ */
+export function pickNextFolderAfterRemoval(
+  queue: readonly string[],
+  ready: BulkReadyMap,
+  removedFolder: string,
+  isBulkMode: boolean
+): string | null {
+  const remaining = queue.filter((f) => f !== removedFolder);
+  if (remaining.length === 0) return null;
+
+  if (isBulkMode) {
+    const nextUnready = pickNextFolderToScan(queue, ready, removedFolder);
+    if (nextUnready) return nextUnready;
+  }
+
+  const removedIdx = queue.indexOf(removedFolder);
+  if (removedIdx < 0) return remaining[0];
+  return remaining[Math.min(removedIdx, remaining.length - 1)];
+}
+
+/** Filters bulk queue folders by Ready ("Đã sẵn sàng") and Not-ready ("Chưa sẵn sàng") checkboxes. */
+export function filterBulkQueueFolders(
+  folders: readonly string[],
+  ready: BulkReadyMap,
+  filter: BulkQueueFilter
+): string[] {
+  return folders.filter((folder) => {
+    const isReady = Boolean(ready[folder]);
+    return isReady ? filter.showReady : filter.showNotReady;
+  });
 }
 
 function normalizedName(name: string): string {
